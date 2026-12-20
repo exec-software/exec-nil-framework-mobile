@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -75,6 +76,13 @@ extern "C" [[noreturn]] void __wrap_exit(int code) {
     if (method && !env->ExceptionCheck()) for (;;) pause();
   }
   _exit(code);
+}
+
+// The runtime asks for SQLite by its Linux name. Android packages keep only
+// libraries named lib*.so, so the one in the APK has the unversioned name.
+extern "C" void *__real_dlopen(const char *name, int mode);
+extern "C" void *__wrap_dlopen(const char *name, int mode) {
+  return __real_dlopen(name && !strcmp(name, "libsqlite3.so.0") ? "libsqlite3.so" : name, mode);
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {

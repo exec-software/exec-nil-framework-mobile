@@ -5,7 +5,10 @@
 Programs compile ahead of time. Nothing is interpreted on the phone by default.
 
 ```text
-Ny / Matrix ── nilcompiler ──> NIL ─┬─ nilcompiler --native ─────────> desktop executable
+Ny / Matrix ── nilcompiler ──> NIL ─┬─ nilassembler ─────────────────> object
+                                    │    + launch.cpp + libnil.a ────> Linux executable
+                                    ├─ nilassembler --target TRIPLE ─> object
+                                    │    + launch.cpp + libnil.a (MinGW-w64) ─> Windows executable
                                     └─ nilassembler --target TRIPLE ─> object
                                          + host.cpp + libnil.a (NDK) ─> libnilapp.so ─> APK
 ```
@@ -39,6 +42,31 @@ The Android host is one small Java class with no library dependencies, so
 Gradle would add a daemon, a plugin version to track and a network dependency
 without doing work we need. Publishing to Google Play needs an App Bundle;
 that step, or an exported Gradle project, is future work.
+
+## Desktop programs
+
+Windows programs are cross-compiled on Linux with MinGW-w64, the way Android
+programs are with the NDK. The C++ runtime is linked in, so a program is one
+`.exe` plus its assets. The framework itself supports Windows through MSVC; the
+MinGW runtime here is our own build of the same sources.
+
+`platform/desktop/launch.cpp` runs before every desktop program's `main`:
+
+- If an `assets` directory is beside the executable, that directory becomes the
+  working directory. The program then finds its files however it was started.
+- A Windows program that uses `nil.std.ui` has no console. Its output goes to
+  the terminal it was started from. Without one, an error that ends the program
+  appears in a message box.
+
+`platform/windows/app.manifest` selects the current Windows controls, UTF-8, and
+Windows' own scaling on high-density screens.
+
+## SQLite
+
+Linux distributions provide SQLite. Windows and Android do not offer it to
+applications, so `scripts/update-sdk.sh` builds the release pinned in
+`sqlite-release.txt`, after checking its hash. Only a program that uses
+`nil.std.db` carries it.
 
 ## Interface controls
 

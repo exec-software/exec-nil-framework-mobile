@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Build and run one Ny or Matrix project on the desktop and on Android.
+"""Build and run one Ny or Matrix project on Linux, Windows and Android.
 
   nilmobile doctor
-  nilmobile build PROJECT --target desktop|android [--abi ABI ...] [--release]
-  nilmobile run   PROJECT --target desktop|android [--device SERIAL]
+  nilmobile build PROJECT --target desktop|windows|android [--abi ABI ...] [--release]
+  nilmobile run   PROJECT --target desktop|windows|android [--device SERIAL]
 
-PROJECT is a directory holding nil.project.nildata and, for Android,
-nil.mobile.nildata. Output goes to the project's build directory.
+"desktop" is this computer. "run --target windows" uses Wine. PROJECT is a
+directory holding nil.project.nildata and nil.mobile.nildata; only Android
+needs the second. Output goes to the project's build directory.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 HOST = ROOT / "platform" / "android"
+MINGW = "x86_64-w64-mingw32-"
 TRIPLES = {"arm64-v8a": "aarch64-linux-android", "x86_64": "x86_64-linux-android"}
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+")
 
@@ -75,6 +77,15 @@ class Toolchain:
         self.runtime = runtime
         self.min_api = int((runtime / "min-api.txt").read_text())
 
+    def windows(self) -> None:
+        self.windows_runtime = self.nil / "mobile" / "windows" / "x86_64" / "libnil.a"
+        # Debian offers two thread models under separate names; others have one.
+        self.mingw = shutil.which(MINGW + "g++-posix") or shutil.which(MINGW + "g++")
+        if not self.mingw or not shutil.which(MINGW + "windres"):
+            raise Failure("no MinGW-w64 compiler; install g++-mingw-w64-x86-64 (Debian, Ubuntu) or mingw64-gcc-c++ (Fedora)")
+        if not self.windows_runtime.is_file():
+            raise Failure("this SDK has no Windows runtime; run scripts/update-sdk.sh")
+
     def read(self, path: Path) -> dict:
         if not path.is_file():
             raise Failure(f"missing {path}")
@@ -103,9 +114,92 @@ class Project:
             self.root / self.config["entry"], "-o", output)
 
 
-def build_desktop(project: Project) -> Path:
-    output = project.build / "desktop" / project.name
-    project.compile("--native", output=output)
+def uses_database(nil: Path) -> bool:
+    return b"nil__std__db__" in nil.read_bytes()
+
+
+def stage(project: Project, target: str, options: tuple) -> tuple[Path, Path, Path]:
+    """Compile to NIL, and return work directory, program directory and NIL file."""
+    work = project.build / target
+    package = work / project.name
+    if package.is_file():  # Where earlier versions of this tool wrote the executable.
+        package.unlink()
+    package.mkdir(parents=True, exist_ok=True)
+    nil = work / f"{project.name}.nil"
+    project.compile("--no-bundle", *options, output=nil)
+    # Replace only our own copy: the program may have written files beside it.
+    shutil.rmtree(package / "assets", ignore_errors=True)
+    if (project.root / "assets").is_dir():
+        shutil.copytree(project.root / "assets", package / "assets")
+    return work, package, nil
+
+
+def build_desktop(project: Project, options: tuple = ()) -> Path:
+    tools = project.tools
+    work, package, nil = stage(project, "desktop", options)
+    program, launch, output = work / "program.o", work / "launch.o", package / project.name
+    run(tools.nil / "nilassembler", "-o", program, nil, capture=True)
+    run("c++", "-std=c++17", "-O2", "-c", ROOT / "platform/desktop/launch.cpp", "-o", launch)
+    run(tools.nil / "nillinker", "--runtime", tools.nil, "-o", output, program, launch, capture=True)
+    return output
+
+
+def windows_resources(project: Project) -> str:
+    """A resource script: the manifest, and what Windows shows about the file."""
+    path = project.root / "nil.mobile.nildata"
+    mobile = project.tools.read(path) if path.is_file() else {}
+    label, version = str(mobile.get("label", project.name)), str(mobile.get("versionName", "0.0.0"))
+    numbers = ([min(int(part), 65535) for part in re.findall(r"\d+", version)] + [0] * 4)[:4]
+
+    def text(value: str) -> str:
+        if any(ord(character) < 32 for character in value):
+            raise Failure("label and versionName cannot contain control characters")
+        return '"' + value.replace("\\", "\\\\").replace('"', '""') + '"'
+
+    values = {"FileDescription": label, "ProductName": label, "FileVersion": version,
+              "ProductVersion": version, "OriginalFilename": f"{project.name}.exe"}
+    lines = "\n".join(f"VALUE {text(key)}, {text(value)}" for key, value in values.items())
+    numeric = ",".join(map(str, numbers))
+    return f"""1 24 {text(str(ROOT / "platform/windows/app.manifest"))}
+1 VERSIONINFO
+FILEVERSION {numeric}
+PRODUCTVERSION {numeric}
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN
+{lines}
+END END
+BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x409, 1200 END
+END
+"""
+
+
+def build_windows(project: Project, options: tuple = ()) -> Path:
+    tools = project.tools
+    tools.windows()
+    work, package, nil = stage(project, "windows", options)
+    program, script, resources = work / "program.obj", work / "app.rc", work / "app.res.o"
+    run(tools.nil / "nilassembler", "--target", "x86_64-w64-windows-gnu", "-o", program, nil, capture=True)
+    script.write_text(windows_resources(project), encoding="utf-8")
+    run(MINGW + "windres", "-c", "65001", "-i", script, "-o", resources)
+    # A console program opens a console when started from the desktop, as it
+    # should. One with windows must not.
+    windowed = ("-mwindows", "-DNIL_WINDOWED") if b"ui.v1.window" in nil.read_bytes() else ()
+    output = package / f"{project.name}.exe"
+    run(tools.mingw, "-std=c++17", "-O2", "-D_WIN32_WINNT=0x0A00", "-static", "-s", "-Wall", "-Wextra",
+        *windowed, ROOT / "platform/desktop/launch.cpp", program, resources, tools.windows_runtime,
+        "-Wl,--wrap=exit", "-Wl,--gc-sections", "-Wl,--dynamicbase", "-Wl,--high-entropy-va", "-Wl,--nxcompat",
+        "-lws2_32", "-lcomctl32", "-luser32", "-lgdi32", "-o", output)
+    files = [output]
+    (package / "sqlite3.dll").unlink(missing_ok=True)
+    if uses_database(nil):
+        files.append(Path(shutil.copy(tools.windows_runtime.with_name("sqlite3.dll"), package)))
+    with zipfile.ZipFile(work / f"{project.name}-windows-x86_64.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in files:
+            archive.write(path, f"{project.name}/{path.name}")
+        for path in sorted((package / "assets").rglob("*")):
+            archive.write(path, f"{project.name}/{path.relative_to(package).as_posix()}")
     return output
 
 
@@ -165,8 +259,8 @@ def build_library(tools: Toolchain, nil: Path, work: Path, abi: str) -> Path:
         "-I", tools.nil / "mobile" / "include",
         # Before libnil.a, so the archive's desktop provider is never pulled in.
         *sorted((HOST / "native").glob("*.cpp")), program, tools.runtime / abi / "libnil.a",
-        "-Wl,--exclude-libs,ALL", "-Wl,--no-undefined", "-Wl,--wrap=exit", "-Wl,--gc-sections",
-        "-Wl,-z,max-page-size=16384", "-llog", "-ldl", "-s", "-o", library)
+        "-Wl,--exclude-libs,ALL", "-Wl,--no-undefined", "-Wl,--wrap=exit", "-Wl,--wrap=dlopen",
+        "-Wl,--gc-sections", "-Wl,-z,max-page-size=16384", "-llog", "-ldl", "-s", "-o", library)
     return library
 
 
@@ -204,6 +298,8 @@ def build_android(project: Project, abis: list[str], release: bool, options: tup
             for abi, library in libraries.items():
                 # Stored, not deflated: Android maps it straight from the APK.
                 package.write(library.result(), f"lib/{abi}/libnilapp.so", zipfile.ZIP_STORED)
+                if uses_database(nil):
+                    package.write(tools.runtime / abi / "libsqlite3.so", f"lib/{abi}/libsqlite3.so", zipfile.ZIP_STORED)
             # The app copies these to its working directory, so a program reads
             # "assets/..." by the same relative path as in its project.
             for path in sorted((project.root / "assets").rglob("*")):
@@ -254,6 +350,11 @@ def run_android(project: Project, package: Path, device: str) -> None:
 def doctor() -> None:
     tools = Toolchain()
     print(f"NIL SDK        {run(tools.nil / 'nilcompiler', '--version', capture=True).strip()}")
+    try:
+        tools.windows()
+        print(f"Windows        {run(tools.mingw, '-dumpfullversion', capture=True).strip()} (MinGW-w64)")
+    except Failure as reason:
+        print(f"Windows        {reason}")
     tools.android()
     print(f"Build-tools    {tools.build_tools.name}\nPlatform       {tools.platform.name}")
     print(f"NDK            {tools.ndk.name}\nMinimum API    {tools.min_api}")
@@ -275,7 +376,7 @@ def main() -> int:
     for name in ("build", "run"):
         command = commands.add_parser(name)
         command.add_argument("project", type=Path)
-        command.add_argument("--target", choices=("desktop", "android"), required=True)
+        command.add_argument("--target", choices=("desktop", "windows", "android"), required=True)
         command.add_argument("--abi", action="append", choices=sorted(TRIPLES))
         if name == "build":
             command.add_argument("--release", action="store_true",
@@ -289,11 +390,14 @@ def main() -> int:
             return 0
         project = Project(args.project, Toolchain())
         project.check()
-        if args.target == "desktop":
-            output = build_desktop(project)
+        if args.target != "android":
+            output = (build_desktop if args.target == "desktop" else build_windows)(project)
             if args.command == "run":
+                launcher = [] if args.target == "desktop" else [shutil.which("wine")]
+                if None in launcher:
+                    raise Failure(f"Wine is not installed; copy {output.parent} to a Windows computer instead")
                 sys.stdout.flush()
-                return subprocess.run([output.resolve()], cwd=project.root).returncode
+                return subprocess.run([*launcher, output], cwd=output.parent).returncode
         else:
             if args.command == "run":
                 project.tools.android()

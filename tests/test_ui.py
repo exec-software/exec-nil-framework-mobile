@@ -81,21 +81,24 @@ def wait(condition, seconds=15):
     return None
 
 
+def suite_project(tools, root):
+    """A project made of the framework's own interface tests, and those tests."""
+    (root / "src").mkdir()
+    shutil.copy(SUITE, root / "src" / "main.matrix")
+    for name in ("nil.project.nildata", "nil.mobile.nildata"):
+        config = (ROOT / "examples/hello-matrix" / name).read_text()
+        (root / name).write_text(config.replace("hello-matrix", "ui-suite").replace("hellomatrix", "uisuite"))
+    listed = nilmobile.run(tools.nil / "nilcompiler", "--test-list", "-I", tools.nil / "nilstd",
+                           root / "src" / "main.matrix", capture=True)
+    tests = [test for test in json.loads(listed)["tests"] if test["suite"].startswith("nil.std.ui.gtk")]
+    assert tests, "the framework suite has no tests"
+    return nilmobile.Project(root, tools), tests
+
+
 def framework_suite(tools, device, abis):
     failures = 0
     with tempfile.TemporaryDirectory(prefix="nil-mobile-ui-") as directory:
-        root = Path(directory)
-        (root / "src").mkdir()
-        shutil.copy(SUITE, root / "src" / "main.matrix")
-        config = (ROOT / "examples/hello-matrix/nil.project.nildata").read_text()
-        (root / "nil.project.nildata").write_text(config.replace("hello-matrix", "ui-suite"))
-        mobile = (ROOT / "examples/hello-matrix/nil.mobile.nildata").read_text()
-        (root / "nil.mobile.nildata").write_text(mobile.replace("hellomatrix", "uisuite"))
-        listed = nilmobile.run(tools.nil / "nilcompiler", "--test-list", "-I", tools.nil / "nilstd",
-                               root / "src" / "main.matrix", capture=True)
-        tests = [test for test in json.loads(listed)["tests"] if test["suite"].startswith("nil.std.ui.gtk")]
-        assert tests, "the framework suite has no tests"
-        project = nilmobile.Project(root, tools)
+        project, tests = suite_project(tools, Path(directory))
         device.install(nilmobile.build_android(project, abis, False, ("--test",)))
         identifier = "software.exec.nilmobile.uisuite"
         for test in tests:

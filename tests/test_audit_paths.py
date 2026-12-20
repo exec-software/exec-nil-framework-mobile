@@ -72,6 +72,12 @@ class AuditTests(unittest.TestCase):
                       (8, 8, 4, 4)):
             self.rule(ipv4(*parts), "non-documentation-address")
 
+    def test_only_a_version_attribute_may_look_like_ipv4(self) -> None:
+        address = ipv4(8, 0, 0, 1)
+        self.assertEqual(self.scan(f'<assemblyIdentity version="{address}"/>'), [])
+        self.rule(f'<server address="{address}"/>', "non-documentation-address")
+        self.rule(f'version="1" host="{address}"', "non-documentation-address")
+
     def test_compressed_ipv6_and_sentence_punctuation(self) -> None:
         for address in (ipv6("fd73", "91ab", "", "17"),
                         ipv6("2606", "4700", "", "1111")):

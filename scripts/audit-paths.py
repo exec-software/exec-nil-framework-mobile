@@ -54,7 +54,8 @@ WINDOWS_PATH = re.compile(r"[A-Za-z]:[\\/]+(?:Users|Documents)(?:[\\/]|\b)", re.
 
 # Deliberately loose: the point is to catch a real address, and the parse below
 # decides whether a match is one.
-IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+# A four-part version="..." attribute, as Windows manifests require, is not one.
+IPV4 = re.compile(r"(?<!\bversion=\")\b(?:\d{1,3}\.){3}\d{1,3}\b")
 # Include compressed and IPv4-mapped forms; ipaddress validates candidates.
 IPV6 = re.compile(r"(?<![0-9A-Za-z_:])[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+(?![0-9A-Za-z_:])")
 

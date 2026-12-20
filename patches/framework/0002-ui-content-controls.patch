@@ -511,7 +511,7 @@ index 15bddaf..b1a3d00 100644
    else if (op == "set_number") value.parameters = {"i64", "text", "i64"};
    else if (op == "read_text" || op == "event_text") {
 diff --git a/nilcompiler/src/ui_runtime.cpp b/nilcompiler/src/ui_runtime.cpp
-index a8f15ac..d667b7e 100644
+index a8f15ac..7fabbdb 100644
 --- a/nilcompiler/src/ui_runtime.cpp
 +++ b/nilcompiler/src/ui_runtime.cpp
 @@ -7,9 +7,11 @@
@@ -546,7 +546,15 @@ index a8f15ac..d667b7e 100644
  
  
  
-@@ -71,6 +80,40 @@ struct Api {
+@@ -61,6 +70,7 @@ struct Api {
+   X(void, gtk_grid_set_column_spacing, (GtkGrid *, unsigned)) \
+   X(GtkWidget *, gtk_label_new, (const char *)) \
+   X(void, gtk_label_set_text, (GtkLabel *, const char *)) \
++  X(void, gtk_label_set_xalign, (GtkLabel *, float)) \
+   X(GtkWidget *, gtk_button_new_with_label, (const char *)) \
+   X(void, gtk_button_set_label, (GtkButton *, const char *)) \
+   X(GtkWidget *, gtk_entry_new, ()) \
+@@ -71,6 +81,40 @@ struct Api {
    X(int, gtk_check_button_get_active, (GtkCheckButton *)) \
    X(void, gtk_check_button_set_active, (GtkCheckButton *, int)) \
    X(void, gtk_check_button_set_label, (GtkCheckButton *, const char *)) \
@@ -587,7 +595,7 @@ index a8f15ac..d667b7e 100644
    X(int, gtk_widget_activate, (GtkWidget *)) \
    X(void, gtk_widget_set_visible, (GtkWidget *, int)) \
    X(int, gtk_widget_get_visible, (GtkWidget *)) \
-@@ -98,6 +141,7 @@ struct Api {
+@@ -98,6 +142,7 @@ struct Api {
  #define DECLARE_SYMBOL(result, name, arguments) result (*name) arguments = nullptr;
    UI_SYMBOLS(DECLARE_SYMBOL)
  #undef DECLARE_SYMBOL
@@ -595,7 +603,7 @@ index a8f15ac..d667b7e 100644
    Api() noexcept {
      // Keep these libraries loaded: GTK owns process-wide types, callbacks and
      // caches which must not outlive their code. No display is opened here.
-@@ -112,6 +156,9 @@ struct Api {
+@@ -112,6 +157,9 @@ struct Api {
      if (!name) return;
      UI_SYMBOLS(LOAD_SYMBOL)
  #undef LOAD_SYMBOL
@@ -605,7 +613,7 @@ index a8f15ac..d667b7e 100644
      loaded = gtk_get_major_version() == 4;
    }
  #undef UI_SYMBOLS
-@@ -124,22 +171,30 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+@@ -124,22 +172,30 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
    struct Node {
      Kind kind;
      GtkWidget *object = nullptr;
@@ -638,7 +646,7 @@ index a8f15ac..d667b7e 100644
    std::atomic<bool> active{true};
  
    // Deferred teardown keeps GTK calls on its UI thread even when an embedding
-@@ -200,16 +255,92 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+@@ -200,16 +256,92 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
      // Matrix decides when to close. GTK must not destroy a still-live handle.
      return 1;
    }
@@ -733,7 +741,7 @@ index a8f15ac..d667b7e 100644
    }
    void enqueue(std::int64_t handle, std::int64_t kind) noexcept {
      const auto mark_failure = [&] {
-@@ -221,12 +352,22 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+@@ -221,12 +353,22 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
        if (!node || node->suppress) return;
        Event event{kind, handle, node->window, 0, {}};
        if (kind == 2) {
@@ -759,7 +767,7 @@ index a8f15ac..d667b7e 100644
        if (events.size() >= max_events || event.text.size() > max_event_text_bytes - event_bytes) {
          mark_failure(); return;
        }
-@@ -235,8 +376,10 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+@@ -235,8 +377,10 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
      } catch (...) { mark_failure(); }
    }
    void disconnect(Node &node) noexcept {
@@ -771,7 +779,7 @@ index a8f15ac..d667b7e 100644
    }
    void dispose() noexcept {
      active.store(false);
-@@ -247,9 +390,9 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+@@ -247,9 +391,9 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
        for (auto &[id, node] : nodes) disconnect(node);
        for (auto &[id, node] : nodes) if (node.kind == Kind::window)
          a.gtk_window_destroy(reinterpret_cast<GtkWindow *>(node.object));
@@ -783,7 +791,7 @@ index a8f15ac..d667b7e 100644
    }
  };
  
-@@ -305,15 +448,17 @@ Result Context::window(const std::string &title, std::int64_t width, std::int64_
+@@ -305,15 +449,17 @@ Result Context::window(const std::string &title, std::int64_t width, std::int64_
    return success(handle);
  }
  
@@ -805,7 +813,16 @@ index a8f15ac..d667b7e 100644
    if (impl_->nodes.size() >= max_widgets) return failure("widget limit exceeded (4096 per context)");
    Impl::Node node; node.parent = parent; node.window = owner->window; node.text = label;
    auto &a = api();
-@@ -325,16 +470,59 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+@@ -321,20 +467,67 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+     node.kind = kind == "column" ? Kind::column : Kind::row;
+     node.object = a.gtk_box_new(kind == "column" ? vertical : horizontal, 0);
+   } else if (kind == "grid") { node.kind = Kind::grid; node.object = a.gtk_grid_new(); }
+-  else if (kind == "label") { node.kind = Kind::label; node.object = a.gtk_label_new(label.c_str()); }
++  else if (kind == "label") {
++    node.kind = Kind::label; node.object = a.gtk_label_new(label.c_str());
++    // GTK centers a label in a wide cell; every other provider starts at the edge.
++    if (node.object) a.gtk_label_set_xalign(reinterpret_cast<GtkLabel *>(node.object), 0);
++  }
    else if (kind == "button") { node.kind = Kind::button; node.object = a.gtk_button_new_with_label(label.c_str()); }
    else if (kind == "entry") { node.kind = Kind::entry; node.object = a.gtk_entry_new(); }
    else if (kind == "checkbox") { node.kind = Kind::checkbox; node.object = a.gtk_check_button_new_with_label(label.c_str()); }
@@ -866,7 +883,7 @@ index a8f15ac..d667b7e 100644
      if (owner->kind == Kind::grid) {
        // Reuse the first free cell in column zero. A child explicitly placed at
        // the last row must not make all the empty rows before it unusable, and
-@@ -355,9 +543,16 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+@@ -355,9 +548,16 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
      if (stored.kind == Kind::button) impl_->connect(handle, "clicked", 1);
      if (stored.kind == Kind::entry) impl_->connect(handle, "changed", 2);
      if (stored.kind == Kind::checkbox) impl_->connect(handle, "toggled", 3);
@@ -884,7 +901,7 @@ index a8f15ac..d667b7e 100644
      impl_->text_bytes += label.size();
    } catch (...) {
      auto found = impl_->nodes.find(handle);
-@@ -391,13 +586,15 @@ Result Context::grid_attach(std::int64_t grid, std::int64_t child, std::int64_t
+@@ -391,13 +591,15 @@ Result Context::grid_attach(std::int64_t grid, std::int64_t child, std::int64_t
    return success();
  }
  
@@ -903,7 +920,7 @@ index a8f15ac..d667b7e 100644
    if (text.size() > max_event_text_bytes - (impl_->text_bytes - node->text.size())) return failure("stored text limit exceeded (16 MiB per context)");
    // Allocate before touching GTK, keeping the operation unchanged on failure.
    std::string copy = text;
-@@ -409,6 +606,10 @@ Result Context::set_text(std::int64_t handle, const std::string &text) {
+@@ -409,6 +611,10 @@ Result Context::set_text(std::int64_t handle, const std::string &text) {
    case Kind::button: a.gtk_button_set_label(reinterpret_cast<GtkButton *>(node->object), copy.c_str()); break;
    case Kind::entry: a.gtk_editable_set_text(reinterpret_cast<GtkEditable *>(node->object), copy.c_str()); break;
    case Kind::checkbox: a.gtk_check_button_set_label(reinterpret_cast<GtkCheckButton *>(node->object), copy.c_str()); break;
@@ -914,7 +931,7 @@ index a8f15ac..d667b7e 100644
    default: break;
    }
    --node->suppress;
-@@ -421,6 +622,12 @@ Result Context::read_text(std::int64_t handle) {
+@@ -421,6 +627,12 @@ Result Context::read_text(std::int64_t handle) {
    if (auto result = impl_->check(); !result) return result;
    auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
    if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
@@ -927,7 +944,7 @@ index a8f15ac..d667b7e 100644
    const char *text = node->kind == Kind::entry
        ? api().gtk_editable_get_text(reinterpret_cast<GtkEditable *>(node->object)) : node->text.c_str();
    if (!text) return failure("GTK returned invalid text");
-@@ -429,28 +636,65 @@ Result Context::read_text(std::int64_t handle) {
+@@ -429,28 +641,65 @@ Result Context::read_text(std::int64_t handle) {
    return result;
  }
  
@@ -997,7 +1014,7 @@ index a8f15ac..d667b7e 100644
      if (value && node->kind == Kind::window) a.gtk_window_present(reinterpret_cast<GtkWindow *>(node->object));
      else a.gtk_widget_set_visible(node->object, number);
    } else if (property == "sensitive") a.gtk_widget_set_sensitive(node->object, number);
-@@ -464,7 +708,7 @@ Result Context::set_number(std::int64_t handle, const std::string &property, std
+@@ -464,7 +713,7 @@ Result Context::set_number(std::int64_t handle, const std::string &property, std
      if (node->kind == Kind::grid) {
        a.gtk_grid_set_row_spacing(reinterpret_cast<GtkGrid *>(node->object), static_cast<unsigned>(number));
        a.gtk_grid_set_column_spacing(reinterpret_cast<GtkGrid *>(node->object), static_cast<unsigned>(number));
@@ -1006,7 +1023,7 @@ index a8f15ac..d667b7e 100644
    } else if (size) a.gtk_window_set_default_size(reinterpret_cast<GtkWindow *>(node->object),
        static_cast<int>(node->properties.at("width")), static_cast<int>(node->properties.at("height")));
    else if (margin) {
-@@ -500,8 +744,20 @@ Result Context::read_number(std::int64_t handle, const std::string &property) {
+@@ -500,8 +749,20 @@ Result Context::read_number(std::int64_t handle, const std::string &property) {
      if (node->kind == Kind::window && !a.gtk_widget_get_realized(node->object)) return success(node->properties.at(property));
      return success(property == "width" ? a.gtk_widget_get_width(node->object) : a.gtk_widget_get_height(node->object));
    }
@@ -1029,7 +1046,7 @@ index a8f15ac..d667b7e 100644
        property != "margin_start" && property != "margin_end" && property != "margin_top" && property != "margin_bottom")
      return failure("unknown numeric property");
    auto found = node->properties.find(property);
-@@ -600,14 +856,13 @@ Result Context::destroy_widget(std::int64_t handle) {
+@@ -600,14 +861,13 @@ Result Context::destroy_widget(std::int64_t handle) {
    if (parent->kind == Kind::grid)
      a.gtk_grid_remove(reinterpret_cast<GtkGrid *>(parent->object), node->object);
    else
@@ -1046,7 +1063,7 @@ index a8f15ac..d667b7e 100644
      impl_->nodes.erase(found);
    }
    const auto targeted = [&](std::int64_t target) { return std::binary_search(removed.begin(), removed.end(), target); };
-@@ -630,8 +885,7 @@ Result Context::close(std::int64_t window) {
+@@ -630,8 +890,7 @@ Result Context::close(std::int64_t window) {
    api().gtk_window_destroy(reinterpret_cast<GtkWindow *>(node->object));
    for (auto it = impl_->nodes.begin(); it != impl_->nodes.end();) {
      if (it->second.window != window) { ++it; continue; }

@@ -48,6 +48,25 @@ class Manifest(unittest.TestCase):
                 self.render(**changes)
 
 
+class Windows(unittest.TestCase):
+    def resources(self, **changes):
+        mobile = {"label": "App", "versionName": "1.2", **changes}
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "nil.mobile.nildata").touch()
+            tools = types.SimpleNamespace(read=lambda path: mobile)
+            return nilmobile.windows_resources(types.SimpleNamespace(root=root, tools=tools, name="app"))
+
+    def test_version_and_quoting(self):
+        script = self.resources(label='A "b" \\ c', versionName="1.2.70000-beta")
+        self.assertIn('VALUE "FileDescription", "A ""b"" \\\\ c"', script)
+        self.assertIn("FILEVERSION 1,2,65535,0\n", script)
+
+    def test_a_label_cannot_add_resources(self):
+        with self.assertRaises(nilmobile.Failure):
+            self.resources(label="App\n2 24 other.manifest")
+
+
 class Devices(unittest.TestCase):
     def pick(self, listing, wanted=None):
         with mock.patch.object(nilmobile, "run", return_value="List of devices attached\n" + listing):
