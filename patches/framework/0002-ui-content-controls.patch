@@ -1,3 +1,17 @@
+diff --git a/.github/workflows/source-validation.yml b/.github/workflows/source-validation.yml
+index c10ef71..5aff268 100644
+--- a/.github/workflows/source-validation.yml
++++ b/.github/workflows/source-validation.yml
+@@ -39,7 +39,8 @@ jobs:
+             build-essential cmake ninja-build python3 pandoc \
+             libffi-dev libtinfo-dev libx11-dev zlib1g-dev libzstd-dev \
+             libsqlite3-dev libpq-dev postgresql-16 \
+-            libgtk-4-1 xvfb xauth libxtst6 dbus-daemon
++            libgtk-4-1 xvfb xauth libxtst6 dbus-daemon \
++            libegl1 libegl-mesa0 libgl1-mesa-dri
+           if [ "$NIL_CI_LLVM" = ON ]; then
+             sudo apt-get install --no-install-recommends -y llvm-18-dev
+           fi
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index bcecaa3..e57d2e3 100644
 --- a/CMakeLists.txt
@@ -138,13 +152,13 @@ index 749bc29..1166cde 100644
 +  assertions which every implementing provider must pass.
 diff --git a/docs/design/NIL-0031-games.md b/docs/design/NIL-0031-games.md
 new file mode 100644
-index 0000000..ee29f40
+index 0000000..30d960f
 --- /dev/null
 +++ b/docs/design/NIL-0031-games.md
 @@ -0,0 +1,41 @@
 +# NIL-0031: Games
 +
-+Status: implemented for Linux and Windows.
++**Status:** implemented for Linux and Windows.
 +
 +## Goal
 +
