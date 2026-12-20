@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 
@@ -118,6 +119,30 @@ class AuditTests(unittest.TestCase):
 
     def test_nul_bytes_fail_closed(self) -> None:
         self.rule(b"text\x00synthetic bytes", "binary-file")
+
+    def test_only_plain_example_pngs_are_accepted(self) -> None:
+        def chunk(kind: bytes, body: bytes) -> bytes:
+            return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+
+        def png(*extra: bytes) -> bytes:
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", b"\0\0\0\1\0\0\0\1\x08\0\0\0\0") + b"".join(extra)
+                    + chunk(b"IDAT", zlib.compress(b"\0\0")) + chunk(b"IEND", b""))
+
+        name = "examples/sample/assets/icon.png"
+        self.assertEqual(self.scan(png(), name), [])
+        refused = {
+            "elsewhere": (png(), "docs/icon.png"),
+            "text": (png(chunk(b"tEXt", b"Author\0synthetic")), name),
+            "exif": (png(chunk(b"eXIf", b"\0synthetic")), name),
+            "trailing": (png() + b"\0synthetic", name),
+            "damaged": (png()[:-1] + b"\0", name),
+            "truncated": (png()[:-12], name),
+            "large": (png(chunk(b"IDAT", b"\0" * 65536)), name),
+            "not a png": (b"\0synthetic", name),
+        }
+        for label, (body, path) in refused.items():
+            with self.subTest(label):
+                self.assertEqual([item.rsplit(": ", 1)[1] for item in self.scan(body, path)], ["binary-file"])
 
     def test_unreadable_file_fails_closed_without_exception_details(self) -> None:
         self.file.write_text("safe")

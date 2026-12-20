@@ -21,8 +21,13 @@ What is allowed, and why, because a check nobody can satisfy gets deleted:
     alone cannot establish that an address is harmless.
 
 Every tracked file must be a readable, regular UTF-8 text file without NUL
-bytes. Symlinks and binary assets require an explicit policy before adding
+bytes. Symlinks and other binary assets require an explicit policy before adding
 them; silently skipping a file would leave part of the public source unaudited.
+
+The one binary policy: a PNG in an example's own assets directory, at most
+64 KiB, holding only the chunks needed to draw it. Text, EXIF, timestamps and
+trailing bytes are refused, because that is where an image tool records names
+and places. What the picture shows still needs a person to look at it.
 
 Everything else is reported with its file and line, and the line itself is
 never printed: if a finding is real, printing it puts the thing being
@@ -39,6 +44,7 @@ import re
 import stat
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 # A home directory with a name after it. `/home/` alone is not interesting --
@@ -99,6 +105,26 @@ def is_reportable_email(candidate: str) -> bool:
     return not domain.endswith((".matrix", ".nilhtml", ".ny", ".nil"))
 
 
+EXAMPLE_ASSET = re.compile(r"examples/[\w-]+/assets/(?:[\w-]+/)*[\w-]+\.png")
+
+
+def is_plain_png(raw: bytes) -> bool:
+    if len(raw) > 64 * 1024 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return False
+    position, kinds = 8, []
+    while position + 12 <= len(raw):
+        end = position + 12 + int.from_bytes(raw[position:position + 4], "big")
+        body = raw[position + 4:end - 4]
+        if end > len(raw) or zlib.crc32(body) != int.from_bytes(raw[end - 4:end], "big"):
+            return False
+        kinds.append(body[:4])
+        position = end
+        if kinds[-1] == b"IEND":
+            break
+    return (position == len(raw) and kinds[0] == b"IHDR" and kinds[-1] == b"IEND"
+            and set(kinds) <= {b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"})
+
+
 def audit(root: Path, skip: set[str]) -> list[str]:
     findings: list[str] = []
     for path in tracked_files(root):
@@ -122,6 +148,8 @@ def audit(root: Path, skip: set[str]) -> list[str]:
             raw = path.read_bytes()
         except OSError:
             report(0, "unreadable-file")
+            continue
+        if EXAMPLE_ASSET.fullmatch(relative) and is_plain_png(raw):
             continue
         if b"\0" in raw:
             report(0, "binary-file")
