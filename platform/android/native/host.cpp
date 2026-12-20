@@ -4,8 +4,10 @@
 
 #include <android/log.h>
 #include <jni.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -97,6 +99,8 @@ Java_software_exec_nilmobile_HostActivity_run(JNIEnv *env, jclass type, jstring 
   // its private storage, as they land in the working directory on a desktop.
   if (const char *path = env->GetStringUTFChars(directory, nullptr)) {
     if (chdir(path) == 0) setenv("HOME", path, 1);
+    const std::string data = std::string(path) + "/data"; // Apart from the unpacked assets.
+    if (mkdir(data.c_str(), 0700) == 0 || errno == EEXIST) setenv("NIL_DATA_DIRECTORY", data.c_str(), 1);
     env->ReleaseStringUTFChars(directory, path);
   }
   host = static_cast<jclass>(env->NewGlobalRef(type));

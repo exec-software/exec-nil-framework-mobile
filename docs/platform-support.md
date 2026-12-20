@@ -15,9 +15,11 @@ The minimum Android version is 10 (API 29).
 
 ## Interface
 
-`tests/test_ui.py` passes on both ABIs. It runs the framework's three desktop
-interface tests, then drives the counter example with touch, typing, the back
-gesture and its Close button. Rotation, activity destruction and return, dark
+`tests/test_ui.py` passes on both ABIs. It runs the framework's six desktop
+interface tests, then drives the counter, notes and gallery examples with touch,
+typing, the back gesture, keyboard shortcuts, menus, dialogs and the system's
+file picker. It also has Android end the notes example in the background, and
+checks that its draft and notes return. Rotation, activity destruction and return, dark
 appearance and the on-screen keyboard were checked by hand on the emulator.
 Screen readers, right-to-left layout, tablets and Android versions other than
 16 have not been tested.
@@ -32,7 +34,8 @@ database server or the strict analyzer, and are left out. The test also runs the
 framework's interface tests and starts the notes example from an unrelated
 directory.
 
-The notes example was also driven with real key presses on both. Screen readers,
+The notes and gallery examples were also driven with real key presses and clicks
+on both. Screen readers,
 high-density screens and Windows on ARM have not been tested.
 
 ## Framework programs on Android
@@ -59,19 +62,24 @@ full test suite.
 
 - No graphics, raw touch, audio, sensors or permissions.
 - Interface controls are those of `nil.std.ui`: labels, buttons, single-line
-  entries, text areas, checkboxes, images, rows, columns, grids and scroll
-  areas. No menus or dialogs. Every row of a long list is a real control, so
-  lists of thousands of rows will be slow.
-- Text areas, scroll areas and images come from a framework change that is not
-  in a release yet; `patches/framework/` carries it.
+  and password entries, text areas, checkboxes, radio buttons, drop-downs,
+  lists, sliders, progress bars, separators, images, rows, columns, grids and
+  scroll areas, with menus, message and file dialogs, and the clipboard. No
+  tabs, tables, nested menus, date pickers, horizontal scrolling or drawing.
+- Everything from text areas on comes from framework changes that are not in a
+  release yet; `patches/framework/` carries them.
 - Programs poll for events, and keep polling in the background until Android
   suspends them.
 - NIL 1.0.0 supports sockets and secure random bytes only in its virtual
   machine, so native Android applications do not have them yet.
-- A program runs once per process. Android may end a process in the background;
-  there is no lifecycle notification or saved state yet.
+- A program runs once per process. Android may end a process in the background.
+  The program is told when its window leaves the screen, and has to save and
+  restore its own state.
+- On Linux, whether a program hears that its window is hidden depends on the
+  desktop, and needs GTK 4.12.
+- Android lets only the program in front read the clipboard.
 - When a program with windows ends on a runtime error, its message is only in
   the log (`adb logcat -s nilapp`). Programs without windows also show it.
 - Windows programs are not signed, so Windows may warn before running a
-  downloaded one. Programs have no icon of their own on any platform.
+  downloaded one.
 - Release APKs are unsigned, and App Bundles are not produced.

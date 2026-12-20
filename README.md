@@ -12,9 +12,10 @@ once and run it on Linux, Windows and Android. iOS is planned as experimental.
 
 Pre-alpha. One project builds to a native Linux executable, a Windows
 executable and an Android APK holding native code for `arm64-v8a` and `x86_64`.
-Programs that use the framework's `nil.std.ui` get native Android controls:
-`examples/counter` and `examples/notes` are the framework's desktop examples
-with their source unchanged. Programs without windows show their printed
+Programs that use the framework's `nil.std.ui` get each platform's native
+controls, menus and dialogs: `examples/gallery` shows all of them,
+`examples/notes` keeps its notes between runs, and `examples/counter` is the
+framework's desktop example with its source unchanged. Programs without windows show their printed
 output. **There is no graphics, touch drawing or audio API yet**, so games are
 not possible. See [platform support](docs/platform-support.md) for what has
 been run and where.
@@ -36,8 +37,10 @@ scripts/update-sdk.sh     # build the pinned NIL release into sdk/
 ```
 
 The Android command needs a phone with USB debugging enabled, or an emulator.
-`build` instead of `run` stops after writing the executable or APK. For Windows
-it also writes a zip to copy to another computer.
+`build` instead of `run` stops after writing the executable or APK. For a
+program with windows it also writes an archive to hand out: a zip for Windows,
+and for Linux a `.tar.gz` whose `install.sh` adds the program to the
+applications menu.
 `examples/hello-ny` is the same program in Ny.
 
 ## A project
@@ -46,9 +49,20 @@ A project is an ordinary `nilbuild` project plus one file for mobile packaging:
 
 ```text
 nil.project.nildata   name, entry point, import paths, analyzer policy
-nil.mobile.nildata    application identifier, label and version
+nil.mobile.nildata    application identifier, label, version and icon
 src/                  Ny and Matrix sources
+assets/               files the program reads, such as pictures
 ```
+
+`icon` in `nil.mobile.nildata` names one square PNG of at least 256 pixels,
+used on every platform. `iconBackground`, such as `"#22304A"`, is the color
+behind it on Android, which crops icons to the device's own shape.
+
+A program keeps its files in the directory named by the environment variable
+`NIL_DATA_DIRECTORY`: `~/.local/share/IDENTIFIER` on Linux,
+`%LOCALAPPDATA%\IDENTIFIER` on Windows, and private storage on Android. Save
+when `is-suspend` reports that the window left the screen: Android may end a
+program in the background without another event.
 
 ## Keeping the SDKs current
 

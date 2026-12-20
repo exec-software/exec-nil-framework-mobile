@@ -1,0 +1,153 @@
+book nil2.gallery
+
+read nil.std.ui
+read nil.std.core.option
+read nil.std.core.result
+read nil.std.threading
+read nil.std.io
+
+ui-value of type T receives outcome as Result of T, text, operation as text returns T begin paragraph
+    consider outcome
+        when Result.Ok holding found then give found
+        when Result.Error holding failure then evaluate panic with ("NIL²: " plus operation plus ": " plus failure)
+    end consider
+end paragraph
+
+done receives outcome as Result of boolean, text, operation as text begin paragraph
+    evaluate ui-value of boolean with outcome, operation
+end paragraph
+
+yes-or-no receives answer as boolean returns text begin paragraph
+    when answer then give "yes" end when
+    give "no"
+end paragraph
+
+!!! Every control and dialog of nil.std.ui in one window. The line at the bottom
+!!! always tells what happened last.
+main returns override integer begin paragraph
+    value surface is ui-value of Window with (create-window with "NIL² — Gallery", 420, 560), "open window"
+    value root is window-root with surface
+    evaluate done with (set-margin with root, 16), "set window margin"
+    evaluate done with (set-spacing with root, 10), "set window spacing"
+
+    value file is ui-value of Widget with (create-menu with surface, "File"), "create file menu"
+    value open-item is ui-value of Widget with (create-menu-item with file, "Open text…", "Ctrl+O"), "create open item"
+    value save-item is ui-value of Widget with (create-menu-item with file, "Save as…", "Ctrl+S"), "create save item"
+    evaluate ui-value of Widget with (create-separator with file), "create menu line"
+    value quit-item is ui-value of Widget with (create-menu-item with file, "Quit", "Ctrl+Q"), "create quit item"
+    value edit is ui-value of Widget with (create-menu with surface, "Edit"), "create edit menu"
+    value copy-item is ui-value of Widget with (create-menu-item with edit, "Copy status", "Ctrl+Shift+C"), "create copy item"
+    value paste-item is ui-value of Widget with (create-menu-item with edit, "Show clipboard", "F8"), "create paste item"
+    value enabled-item is ui-value of Widget with (create-menu-check with edit, "Controls enabled", ""), "create enabled item"
+    evaluate done with (set-checked with enabled-item, yes), "check enabled item"
+
+    value controls is ui-value of Widget with (create-column with root), "create controls"
+    evaluate done with (set-spacing with controls, 10), "space controls"
+    value secret is ui-value of Widget with (create-password-entry with controls, ""), "create password"
+    evaluate done with (set-placeholder with secret, "Passphrase"), "set placeholder"
+    evaluate done with (set-tooltip with secret, "What you type here stays hidden"), "set tooltip"
+    value colour is ui-value of Widget with (create-drop-down with controls, "Red" plus newline plus "Green" plus newline plus "Blue & white"), "create drop-down"
+    value sizes is ui-value of Widget with (create-row with controls), "create sizes"
+    evaluate done with (set-spacing with sizes, 12), "space sizes"
+    value small is ui-value of Widget with (create-radio-button with sizes, "Small"), "create small"
+    value large is ui-value of Widget with (create-radio-button with sizes, "Large"), "create large"
+    evaluate done with (set-checked with small, yes), "choose small"
+    value volume is ui-value of Widget with (create-slider with controls, "Volume", 0, 20), "create slider"
+    value level is ui-value of Widget with (create-progress-bar with controls, "Level", 20), "create progress bar"
+    evaluate done with (set-expansion with volume, yes, no), "expand slider"
+    evaluate done with (set-expansion with level, yes, no), "expand progress bar"
+    evaluate ui-value of Widget with (create-separator with controls), "create line"
+
+    variable cities as text is "Amsterdam"
+    set cities to cities plus newline plus "Berlin" plus newline plus "Copenhagen" plus newline plus "Dublin" plus newline plus "Edinburgh"
+    set cities to cities plus newline plus "Florence" plus newline plus "Geneva" plus newline plus "Helsinki" plus newline plus "Istanbul"
+    value places is ui-value of Widget with (create-list with root, cities), "create list"
+    evaluate done with (set-expansion with places, yes, yes), "expand list"
+
+    value actions is ui-value of Widget with (create-row with root), "create actions"
+    evaluate done with (set-spacing with actions, 8), "space actions"
+    value about is ui-value of Widget with (create-button with actions, "About"), "create about button"
+    value ask is ui-value of Widget with (create-button with actions, "Reset…"), "create reset button"
+    value website is ui-value of Widget with (create-button with actions, "Website"), "create website button"
+    value status is ui-value of Widget with (create-label with root, "Ready"), "create status"
+
+    evaluate done with (show-window with surface), "show window"
+    variable running as boolean is yes
+    variable question as number is 0
+    variable saving as number is 0
+    repeat while running
+        value pending is ui-value of PendingEvent with (poll-event with surface), "poll events"
+        consider pending
+            when Option.None then evaluate sleep-ms with 16
+            when Option.Some holding notification then begin block
+                variable report as text is ""
+                when is-close-request with notification then
+                    set running to no
+                otherwise when is-click with notification then
+                    when event-for with notification, quit-item then
+                        set running to no
+                    otherwise when event-for with notification, about then
+                        evaluate ui-value of Widget with (show-message with surface, "NIL² Gallery", "One source, native controls."), "show message"
+                    otherwise when event-for with notification, ask then
+                        value asked is ui-value of Widget with (ask-confirmation with surface, "Reset the controls?", "The volume returns to zero."), "ask"
+                        set question to asked.handle
+                    otherwise when event-for with notification, open-item then
+                        evaluate ui-value of Widget with (choose-file with surface, "Open a text", "txt,md"), "choose file"
+                    otherwise when event-for with notification, save-item then
+                        value chosen is ui-value of Widget with (choose-save-file with surface, "Save as", "status.txt"), "choose save file"
+                        set saving to chosen.handle
+                    otherwise when event-for with notification, copy-item then
+                        evaluate done with (copy-to-clipboard with surface, ui-value of text with (widget-text with status), "read status"), "copy"
+                        set report to "Copied"
+                    otherwise when event-for with notification, paste-item then
+                        evaluate done with (request-clipboard-text with surface), "paste"
+                    otherwise when event-for with notification, website then
+                        evaluate done with (open-link with surface, "https://github.com/exec-software/exec-nil-framework"), "open website"
+                    end when
+                otherwise when is-toggle with notification then
+                    when event-for with notification, enabled-item then
+                        evaluate done with (set-sensitive with controls, notification.checked), "enable controls"
+                        set report to "Controls enabled: " plus (yes-or-no with notification.checked)
+                    otherwise when event-for with notification, large then
+                        set report to "Size: large"
+                    otherwise
+                        set report to "Size: small"
+                    end when
+                otherwise when is-text-change with notification then
+                    set report to formatted "Password length: {the length of notification.content}"
+                otherwise when is-selection-change with notification then
+                    when event-for with notification, colour then
+                        set report to formatted "Colour {notification.position}"
+                    otherwise
+                        set report to formatted "Place {notification.position}"
+                    end when
+                otherwise when is-value-change with notification then
+                    evaluate done with (set-control-value with level, notification.position), "show level"
+                    set report to formatted "Volume {notification.position}"
+                otherwise when is-dialog-result with notification then
+                    set report to "Accepted: " plus (yes-or-no with notification.checked)
+                    when notification.checked and notification.content does not equal "" then
+                        when event-for with notification, (build nil.std.ui.Widget with handle being saving) then
+                            evaluate done with (write-text with notification.content, ui-value of text with (widget-text with status), "read status"), "save status"
+                            set report to "Saved"
+                        otherwise
+                            consider read-text with notification.content
+                                when Result.Ok holding content then set report to "Read: " plus content
+                                when Result.Error holding failure then set report to failure
+                            end consider
+                        end when
+                    end when
+                    when notification.checked and (event-for with notification, (build nil.std.ui.Widget with handle being question)) then
+                        evaluate done with (set-control-value with volume, 0), "reset volume"
+                        evaluate done with (set-control-value with level, 0), "reset level"
+                    end when
+                otherwise when is-clipboard-text with notification then
+                    set report to "Clipboard: " plus notification.content
+                end when
+                when report does not equal "" then evaluate done with (set-widget-text with status, report), "show status" end when
+            end block
+        end consider
+    end repeat
+    evaluate done with (close-window with surface), "close window"
+    give 0
+end paragraph

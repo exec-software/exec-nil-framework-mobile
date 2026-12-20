@@ -10,6 +10,7 @@
 // thread and wait in an Inbox; no application code runs on the main thread.
 #include "ui_provider.hpp"
 
+#include "ui_controls.hpp"
 #include "ui_image.hpp"
 #include "ui_layout.hpp"
 #include "ui_runtime.hpp"
@@ -29,7 +30,8 @@ constexpr int max_depth = 64;
 JavaVM *machine = nullptr;
 jclass bridge = nullptr;
 struct Methods {
-  jmethodID window, widget, place, size, image, text, read_text, number, read, activate, remove;
+  jmethodID window, widget, place, size, image, text, read_text, number, read, activate, remove,
+      items, range, hint, menus, dialog, dismiss, copy, paste, link;
 } methods;
 
 // Codes shared with Ui.java.
@@ -37,7 +39,7 @@ const std::map<std::string, jint> property_codes = {
     {"visible", 0}, {"sensitive", 1}, {"hexpand", 2}, {"vexpand", 3}, {"checked", 4},
     {"spacing", 5}, {"margin_start", 6}, {"margin_end", 7}, {"margin_top", 8},
     {"margin_bottom", 9}, {"focus", 10}, {"width", 11}, {"height", 12},
-    {"scroll_y", 13}, {"scroll_max", 14}};
+    {"scroll_y", 13}, {"scroll_max", 14}, {"selected", 15}, {"value", 16}};
 jint code(const std::string &property) { return property_codes.at(property); }
 
 struct Inbox {
@@ -46,7 +48,7 @@ struct Inbox {
   std::size_t bytes = 0;
   std::set<std::int64_t> failed; // Windows that lost an event.
 };
-struct Route { std::shared_ptr<Inbox> inbox; std::int64_t window; bool lines; };
+struct Route { std::shared_ptr<Inbox> inbox; std::int64_t window; Kind kind; bool dialog; };
 std::mutex routes_mutex;
 std::map<std::int64_t, Route> &routes() { static auto *value = new std::map<std::int64_t, Route>; return *value; }
 
@@ -100,26 +102,27 @@ private:
   bool attached_ = false;
 };
 
-void JNICALL receive(JNIEnv *env, jclass, jlong handle, jint kind, jboolean checked, jbyteArray text) {
+void JNICALL receive(JNIEnv *env, jclass, jlong handle, jint kind, jboolean checked, jint value, jbyteArray text) {
   Route route;
   {
     std::lock_guard<std::mutex> lock(routes_mutex);
     const auto found = routes().find(handle);
     if (found == routes().end()) return; // Destroyed while the event was in flight.
     route = found->second;
+    if (route.dialog) routes().erase(found); // A dialog answers once.
   }
-  Event event{kind, handle, route.window, checked ? 1 : 0, {}};
+  Event event{kind, handle, route.window, checked ? 1 : 0, {}, value};
   if (text) {
     event.text.resize(static_cast<std::size_t>(env->GetArrayLength(text)));
     env->GetByteArrayRegion(text, 0, static_cast<jsize>(event.text.size()),
                             reinterpret_cast<jbyte *>(&event.text[0]));
   }
   std::lock_guard<std::mutex> lock(route.inbox->mutex);
-  if (route.lines) {
-    event.text = normalize_lines(event.text);
+  if (route.kind == Kind::text_area || kind == 8) event.text = normalize_lines(event.text);
+  if (replaces_last(kind, route.kind)) {
     // Only the last of an unread run of changes, as on the desktop providers.
     auto &events = route.inbox->events;
-    if (!events.empty() && events.back().kind == 2 && events.back().target == handle) {
+    if (!events.empty() && events.back().kind == kind && events.back().target == handle) {
       route.inbox->bytes -= events.back().text.size(); events.pop_back();
     }
   }
@@ -191,7 +194,7 @@ jintArray JNICALL arrange(JNIEnv *env, jclass, jintArray packed, jint spacing, j
 
 bool bind_android(JavaVM *vm, JNIEnv *env, jclass type) {
   const JNINativeMethod natives[] = {
-      {"event", "(JIZ[B)V", reinterpret_cast<void *>(&receive)},
+      {"event", "(JIZI[B)V", reinterpret_cast<void *>(&receive)},
       {"arrange", "([III)[I", reinterpret_cast<void *>(&arrange)}};
   if (env->RegisterNatives(type, natives, 2) != 0) return false;
   const auto find = [&](const char *name, const char *signature) {
@@ -208,6 +211,15 @@ bool bind_android(JavaVM *vm, JNIEnv *env, jclass type) {
   methods.read = find("read", "(JI)J");
   methods.activate = find("activate", "(J)J");
   methods.remove = find("remove", "(J)J");
+  methods.items = find("items", "(J[B)J");
+  methods.range = find("range", "(JIII)J");
+  methods.hint = find("hint", "(JZ[B)J");
+  methods.menus = find("menus", "(J[B)J");
+  methods.dialog = find("dialog", "(JJI[B[B[B)J");
+  methods.dismiss = find("dismiss", "(J)J");
+  methods.copy = find("copy", "([B)J");
+  methods.paste = find("paste", "(J)J");
+  methods.link = find("link", "([B)J");
   if (env->ExceptionCheck()) return false;
   bridge = static_cast<jclass>(env->NewGlobalRef(type));
   machine = vm;
@@ -223,6 +235,11 @@ struct Context::Impl {
     Placement placement;
     int depth = 0;
     std::int64_t image_width = 0, image_height = 0;
+    Range range;
+    std::string shortcut;
+    bool in_menu = false; // A separator whose parent is a menu.
+    bool menus_changed = false; // Window only.
+    bool menu() const { return in_menu || menu_entry(kind); } // Has no view.
   };
   std::thread::id owner = std::this_thread::get_id();
   std::map<std::int64_t, Node> nodes;
@@ -255,18 +272,58 @@ struct Context::Impl {
       const auto extent = image_extent(node.image_width, node.image_height, width, height);
       width = extent.width; height = extent.height;
     } else {
-      if (!width && node.kind == Kind::text_area) width = default_area_width;
-      if (!height) height = node.kind == Kind::scroll ? default_scroll_height : default_area_height;
+      // -1 leaves a size to the view.
+      if (!width) width = node.kind == Kind::text_area ? default_area_width : node.kind == Kind::list ? default_list_width
+          : has_range(node.kind) ? default_range_width : node.kind == Kind::select ? -1 : 0;
+      if (!height) height = node.kind == Kind::scroll ? default_scroll_height : node.kind == Kind::text_area ? default_area_height
+          : node.kind == Kind::list ? default_list_height : -1;
     }
     return Call().number(methods.size, static_cast<jlong>(handle), static_cast<jint>(width), static_cast<jint>(height));
   }
   void add(std::int64_t handle, Node node) {
     text_bytes += node.text.size();
     const auto window = node.window;
-    const bool lines = node.kind == Kind::text_area;
+    const auto kind = node.kind;
     nodes.emplace(handle, std::move(node));
     std::lock_guard<std::mutex> lock(routes_mutex);
-    routes()[handle] = {inbox, window, lines};
+    routes()[handle] = {inbox, window, kind, false};
+  }
+  // Menus have no views. The activity gets a description of them whenever one
+  // changed: "kind, handle, enabled, modifiers, key, label" for each entry.
+  bool item_enabled(const Node &node) {
+    const auto *menu = find(node.parent);
+    return property(node, "sensitive") && (!menu || menu->kind != Kind::menu || property(*menu, "sensitive"));
+  }
+  Result sync_menus(std::int64_t handle) {
+    auto &window = nodes.at(handle);
+    if (!window.menus_changed) return success();
+    std::string description;
+    const auto line = [&](std::int64_t id, const Node &node) {
+      const auto shortcut = parse_shortcut(node.shortcut).value_or(Shortcut{});
+      for (const auto number : {static_cast<std::int64_t>(node.kind), id, std::int64_t(item_enabled(node)),
+               std::int64_t(shortcut.control | shortcut.shift << 1 | shortcut.alt << 2), std::int64_t(shortcut.key)})
+        description += std::to_string(number) + '\t';
+      description += node.text + '\n';
+    };
+    for (const auto &[menu_id, menu] : nodes) {
+      if (menu.kind != Kind::menu || menu.window != handle) continue;
+      line(menu_id, menu);
+      for (const auto &[id, node] : nodes) if (node.parent == menu_id) line(id, node);
+    }
+    Call call;
+    auto result = call.number(methods.menus, static_cast<jlong>(handle), call.bytes(description));
+    if (result) window.menus_changed = false;
+    return result;
+  }
+  static bool dialog_open(std::int64_t dialog) {
+    std::lock_guard<std::mutex> lock(routes_mutex);
+    const auto found = routes().find(dialog);
+    return found != routes().end() && found->second.dialog;
+  }
+  bool has_dialog(std::int64_t window) {
+    std::lock_guard<std::mutex> lock(routes_mutex);
+    return std::any_of(routes().begin(), routes().end(), [&](const auto &item) {
+      return item.second.dialog && item.second.window == window; });
   }
   // Forget the subtree at handle: nodes, routes, queued events and snapshots.
   void forget(std::int64_t handle) {
@@ -275,7 +332,8 @@ struct Context::Impl {
     for (const auto &[id, node] : nodes) if (removed.count(node.parent)) removed.insert(id);
     {
       std::lock_guard<std::mutex> lock(routes_mutex);
-      for (auto id : removed) routes().erase(id);
+      for (auto item = routes().begin(); item != routes().end();)
+        item = removed.count(item->first) || removed.count(item->second.window) ? routes().erase(item) : std::next(item);
     }
     for (auto id : removed) {
       const auto &node = nodes.at(id);
@@ -286,13 +344,13 @@ struct Context::Impl {
       std::lock_guard<std::mutex> lock(inbox->mutex);
       auto &events = inbox->events;
       for (auto item = events.begin(); item != events.end();) {
-        if (!removed.count(item->target)) { ++item; continue; }
+        if (!removed.count(item->target) && !removed.count(item->window)) { ++item; continue; }
         inbox->bytes -= item->text.size(); item = events.erase(item);
       }
       inbox->failed.erase(handle);
     }
     for (auto item = snapshots.begin(); item != snapshots.end();) {
-      if (!removed.count(item->second.target)) { ++item; continue; }
+      if (!removed.count(item->second.target) && !removed.count(item->second.window)) { ++item; continue; }
       snapshot_bytes -= item->second.text.size(); item = snapshots.erase(item);
     }
   }
@@ -332,31 +390,34 @@ Result Context::window(const std::string &title, std::int64_t width, std::int64_
   if (!handle) return failure("handle space exhausted");
   Call call;
   if (auto result = call.number(methods.window, static_cast<jlong>(handle), call.bytes(title)); !result) return result;
-  Impl::Node node{Kind::window, 0, handle, title, {{"width", width}, {"height", height}, {"visible", 0}, {"sensitive", 1}}, {}, 0, 0, 0};
+  Impl::Node node{Kind::window, 0, handle, title, {{"width", width}, {"height", height}, {"visible", 0}, {"sensitive", 1}}, {}, 0, 0, 0, {}, {}, false, false};
   impl_->add(handle, std::move(node));
   return success(handle);
 }
 
 Result Context::widget(const std::string &kind, std::int64_t parent, const std::string &supplied) {
   NIL_UI_CHECK();
-  static const std::map<std::string, Kind> kinds = {
-      {"column", Kind::column}, {"row", Kind::row}, {"grid", Kind::grid}, {"label", Kind::label},
-      {"button", Kind::button}, {"entry", Kind::entry}, {"checkbox", Kind::checkbox},
-      {"text_area", Kind::text_area}, {"scroll", Kind::scroll}, {"image", Kind::image}};
   if (!valid_text(supplied)) return failure(text_error);
-  const std::string label = kind == "text_area" ? normalize_lines(supplied) : supplied;
+  Kind named;
+  if (!kind_named(kind, named)) return failure(kind_error);
+  const std::string label = named == Kind::text_area || has_items(named) ? normalize_lines(supplied) : supplied;
   if (label.size() > max_event_text_bytes - impl_->text_bytes) return failure("stored text limit exceeded (16 MiB per context)");
-  if (kind == "entry" && !entry_text_fits(label)) return failure(entry_error);
-  if (kind == "text_area" && !area_text_fits(label)) return failure(area_error);
+  if (auto result = check_content(named, label); !result) return result;
   auto *owner = impl_->find(parent);
   if (!owner) return Impl::bad_handle();
-  if (!container(owner->kind)) return failure(parent_error);
+  if (auto result = check_parent(named, owner->kind); !result) return result;
   if (impl_->nodes.size() >= max_widgets) return failure("widget limit exceeded (4096 per context)");
-  const auto found = kinds.find(kind);
-  if (found == kinds.end()) return failure(kind_error);
   // Android measures and draws nested views recursively on a fixed stack.
   if (owner->depth >= max_depth) return failure("widgets nest at most 64 levels deep on Android");
-  Impl::Node node{found->second, parent, owner->window, label, {{"visible", 1}, {"sensitive", 1}}, {}, owner->depth + 1, 0, 0};
+  Impl::Node node{named, parent, owner->window, label, {{"visible", 1}, {"sensitive", 1}}, {}, owner->depth + 1, 0, 0, {}, {},
+                  named == Kind::separator && owner->kind == Kind::menu, false};
+  if (node.menu()) {
+    const auto handle = fresh_handle();
+    if (!handle) return failure("handle space exhausted");
+    impl_->nodes.at(node.window).menus_changed = true;
+    impl_->add(handle, std::move(node));
+    return success(handle);
+  }
   if (owner->kind == Kind::grid) {
     // The first free cell in column zero, as on the desktop providers.
     std::vector<std::pair<std::int64_t, std::int64_t>> occupied;
@@ -410,13 +471,15 @@ Result Context::set_text(std::int64_t handle, const std::string &supplied) {
   NIL_UI_CHECK();
   if (!valid_text(supplied)) return failure(text_error);
   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
-  const std::string text = node->kind == Kind::text_area ? normalize_lines(supplied) : supplied;
+  const std::string text = node->kind == Kind::text_area || has_items(node->kind) ? normalize_lines(supplied) : supplied;
   if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
-  if (node->kind == Kind::entry && !entry_text_fits(text)) return failure(entry_error);
-  if (node->kind == Kind::text_area && !area_text_fits(text)) return failure(area_error);
+  if (auto result = check_content(node->kind, text); !result) return result;
   if (text.size() > max_event_text_bytes - (impl_->text_bytes - node->text.size())) return failure("stored text limit exceeded (16 MiB per context)");
-  Call call;
-  if (auto result = call.number(methods.text, static_cast<jlong>(handle), call.bytes(text)); !result) return result;
+  if (node->menu()) impl_->nodes.at(node->window).menus_changed = true;
+  else {
+    Call call;
+    if (auto result = call.number(has_items(node->kind) ? methods.items : methods.text, static_cast<jlong>(handle), call.bytes(text)); !result) return result;
+  }
   impl_->text_bytes = impl_->text_bytes - node->text.size() + text.size();
   node->text = text;
   return success();
@@ -426,7 +489,7 @@ Result Context::read_text(std::int64_t handle) {
   NIL_UI_CHECK();
   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
   if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
-  if (node->kind != Kind::entry && node->kind != Kind::text_area) return {0, node->text, {}};
+  if (!text_entry(node->kind) && node->kind != Kind::text_area) return {0, node->text, {}};
   auto result = Call().text(methods.read_text, handle);
   if (result && node->kind == Kind::text_area) result.text = normalize_lines(result.text);
   if (result && !valid_text(result.text)) return failure(text_error);
@@ -461,9 +524,42 @@ Result Context::set_number(std::int64_t handle, const std::string &property, std
   const auto send = [&](std::int64_t target, const char *name, std::int64_t number) {
     return Call().number(methods.number, static_cast<jlong>(target), code(name), static_cast<jint>(number));
   };
+  if (node->menu()) {
+    if (value != 0 && value != 1) return failure("flag properties require exactly 0 or 1");
+    if (property == "checked" && node->kind == Kind::menu_check) { // The activity changes it too, so it keeps the state.
+      if (auto result = impl_->sync_menus(node->window); !result) return result;
+      const auto result = send(handle, "checked", value);
+      return result ? success() : result;
+    }
+    if (property != "sensitive") return failure(property == "checked" ? checked_error : menu_property_error);
+    node->properties[property] = value;
+    impl_->nodes.at(node->window).menus_changed = true;
+    return success();
+  }
+  if (property == "selected") {
+    if (!has_items(node->kind)) return failure(selection_error);
+    if (value < (node->kind == Kind::list ? -1 : 0) || value >= count_items(node->text)) return failure("selected is outside the items");
+    const auto result = send(handle, "selected", value);
+    return result ? success() : result;
+  }
+  if (range_property(property)) {
+    if (!has_range(node->kind)) return failure(range_error);
+    auto range = node->range;
+    if (node->kind == Kind::slider) { // The user may have moved it.
+      const auto current = Call().number(methods.read, static_cast<jlong>(handle), code("value"));
+      if (!current) return current;
+      range.value = current.number;
+    }
+    if (auto result = change_range(range, property, value); !result) return result;
+    if (auto result = Call().number(methods.range, static_cast<jlong>(handle), static_cast<jint>(range.minimum),
+          static_cast<jint>(range.maximum), static_cast<jint>(range.value)); !result) return result;
+    node->range = range;
+    return success();
+  }
   if (property == "focus") {
     if (value != 1) return failure("focus accepts only 1 to request keyboard focus");
-    if (container(node->kind) || node->kind == Kind::image) return failure("widget cannot receive keyboard focus");
+    if (container(node->kind) || node->kind == Kind::image || node->kind == Kind::progress || node->kind == Kind::separator)
+      return failure("widget cannot receive keyboard focus");
     const auto result = send(handle, "focus", 1);
     if (!result) return result;
     return result.number ? success() : failure("widget cannot receive keyboard focus");
@@ -490,7 +586,8 @@ Result Context::set_number(std::int64_t handle, const std::string &property, std
   if (flag && value != 0 && value != 1) return failure("flag properties require exactly 0 or 1");
   if ((margin || property == "spacing") && (value < 0 || value > 4096)) return failure("margins and spacing must be between 0 and 4096");
   if (size && (node->kind != Kind::window || value < 1 || value > 16384)) return failure("width and height are window properties between 1 and 16384");
-  if (property == "checked" && node->kind != Kind::checkbox) return failure("checked requires a checkbox");
+  if (property == "checked" && !has_checked(node->kind)) return failure(checked_error);
+  if (property == "checked" && node->kind == Kind::radio && !value) return failure("choose another radio button to clear this one");
   if (property == "spacing" && !container(node->kind)) return failure(spacing_error);
 
   if (property == "margin") {
@@ -507,11 +604,13 @@ Result Context::set_number(std::int64_t handle, const std::string &property, std
     for (const auto &[id, child] : impl_->nodes) {
       if (id != handle && !subtree.count(child.parent)) continue;
       subtree.insert(id);
-      if (container(child.kind)) continue;
+      if (container(child.kind) || child.menu()) continue;
       if (auto result = send(id, "sensitive", impl_->effective(&child, "sensitive")); !result) return result;
     }
     return success();
   }
+  if (property == "visible" && node->kind == Kind::window)
+    if (auto result = impl_->sync_menus(handle); !result) return result;
   // An Android window fills the space the system gives it; the requested size
   // is kept for reading back until the window has a real one.
   if (!size)
@@ -526,7 +625,20 @@ Result Context::read_number(std::int64_t handle, const std::string &property) {
   const auto read = [&] { return Call().number(methods.read, static_cast<jlong>(handle), code(property)); };
   if (property == "kind") return success(static_cast<std::int64_t>(node->kind));
   if (property == "parent") return success(node->parent);
-  if (property == "checked") return node->kind == Kind::checkbox ? read() : failure("checked requires a checkbox");
+  if (node->menu()) {
+    if (property == "sensitive") return success(Impl::property(*node, "sensitive"));
+    if (property == "effective_sensitive") return success(impl_->item_enabled(*node));
+    if (property != "checked" || node->kind != Kind::menu_check) return failure(property == "checked" ? checked_error : menu_property_error);
+    if (auto result = impl_->sync_menus(node->window); !result) return result;
+    return read();
+  }
+  if (property == "checked") return has_checked(node->kind) ? read() : failure(checked_error);
+  if (property == "selected") return has_items(node->kind) ? read() : failure(selection_error);
+  if (range_property(property)) {
+    if (!has_range(node->kind)) return failure(range_error);
+    if (property == "value" && node->kind == Kind::slider) return read();
+    return success(property == "minimum" ? node->range.minimum : property == "maximum" ? node->range.maximum : node->range.value);
+  }
   if (property == "effective_visible") return success(impl_->effective(node, "visible"));
   if (property == "effective_sensitive") return success(impl_->effective(node, "sensitive"));
   if (property == "focus") return read();
@@ -554,11 +666,82 @@ Result Context::read_number(std::int64_t handle, const std::string &property) {
   return success(Impl::property(*node, property));
 }
 
+Result Context::set_string(std::int64_t handle, const std::string &property, const std::string &text) {
+  NIL_UI_CHECK();
+  if (!valid_text(text)) return failure(text_error);
+  auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
+  if (node->in_menu) return failure(menu_property_error);
+  if (auto result = check_string(node->kind, property, text); !result) return result;
+  if (property == "shortcut") {
+    for (const auto &[id, other] : impl_->nodes)
+      if (!text.empty() && id != handle && other.window == node->window && other.shortcut == text) return failure(shortcut_used_error);
+    node->shortcut = text;
+    impl_->nodes.at(node->window).menus_changed = true;
+    return success();
+  }
+  Call call;
+  return call.number(methods.hint, static_cast<jlong>(handle), static_cast<jboolean>(property == "placeholder"), call.bytes(text));
+}
+
+Result Context::dialog(std::int64_t window, const std::string &kind, const std::string &title, const std::string &detail) {
+  NIL_UI_CHECK();
+  auto *node = impl_->find(window); if (!node) return Impl::bad_handle();
+  DialogRequest request;
+  if (auto result = check_dialog(kind, title, detail, request); !result) return result;
+  if (node->kind != Kind::window || !Impl::property(*node, "visible") || impl_->has_dialog(window)) return failure(dialog_window_error);
+  const auto handle = fresh_handle(); if (!handle) return failure("handle space exhausted");
+  std::string extensions;
+  for (const auto &extension : request.extensions) extensions += (extensions.empty() ? "" : ",") + extension;
+  {
+    std::lock_guard<std::mutex> lock(routes_mutex);
+    routes()[handle] = {impl_->inbox, window, Kind::window, true};
+  }
+  Call call;
+  if (auto result = call.number(methods.dialog, static_cast<jlong>(handle), static_cast<jlong>(window), static_cast<jint>(request.kind),
+        call.bytes(title), call.bytes(detail), call.bytes(extensions)); !result) {
+    std::lock_guard<std::mutex> lock(routes_mutex);
+    routes().erase(handle);
+    return result;
+  }
+  return success(handle);
+}
+Result Context::dismiss_dialog(std::int64_t dialog) {
+  NIL_UI_CHECK();
+  if (!Impl::dialog_open(dialog)) return failure(dialog_handle_error);
+  return Call().number(methods.dismiss, static_cast<jlong>(dialog));
+}
+Result Context::set_clipboard(std::int64_t window, const std::string &text) {
+  NIL_UI_CHECK();
+  if (!valid_text(text)) return failure(text_error);
+  auto *node = impl_->find(window); if (!node) return Impl::bad_handle();
+  if (node->kind != Kind::window) return failure("the clipboard requires a window");
+  Call call;
+  return call.number(methods.copy, call.bytes(text));
+}
+Result Context::request_clipboard(std::int64_t window) {
+  NIL_UI_CHECK();
+  auto *node = impl_->find(window); if (!node) return Impl::bad_handle();
+  if (node->kind != Kind::window) return failure("the clipboard requires a window");
+  return Call().number(methods.paste, static_cast<jlong>(window));
+}
+Result Context::open_link(std::int64_t window, const std::string &address) {
+  NIL_UI_CHECK();
+  auto *node = impl_->find(window); if (!node) return Impl::bad_handle();
+  if (node->kind != Kind::window) return failure("opening a link requires a window");
+  if (auto result = check_link(address); !result) return result;
+  Call call;
+  const auto result = call.number(methods.link, call.bytes(address));
+  if (!result) return result;
+  return result.number ? success() : failure("no application can open the link");
+}
+
 Result Context::activate(std::int64_t handle) {
   NIL_UI_CHECK();
   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
-  if (node->kind != Kind::button && node->kind != Kind::checkbox) return failure("activate requires a button or checkbox");
-  if (!impl_->effective(node, "sensitive")) return failure("cannot activate an insensitive widget or a child of an insensitive container");
+  if (!activatable(node->kind)) return failure(activate_error);
+  if (node->menu())
+    if (auto result = impl_->sync_menus(node->window); !result) return result;
+  if (node->menu() ? !impl_->item_enabled(*node) : !impl_->effective(node, "sensitive")) return failure("cannot activate an insensitive widget or a child of an insensitive container");
   const auto result = Call().number(methods.activate, static_cast<jlong>(handle));
   if (!result) return result;
   return result.number ? success() : failure("Android could not activate the widget");
@@ -568,6 +751,7 @@ Result Context::poll(std::int64_t window) {
   NIL_UI_CHECK();
   auto *node = impl_->find(window); if (!node) return Impl::bad_handle();
   if (node->kind != Kind::window) return failure("poll requires a window");
+  if (auto result = impl_->sync_menus(window); !result) return result;
   auto &inbox = *impl_->inbox;
   std::lock_guard<std::mutex> lock(inbox.mutex);
   if (inbox.failed.erase(window))
@@ -593,7 +777,8 @@ Result Context::event_number(std::int64_t snapshot, const std::string &field) {
   if (field == "target") return success(event.target);
   if (field == "window") return success(event.window);
   if (field == "checked") return success(event.checked);
-  return failure("event field must be kind, target, window, or checked");
+  if (field == "value") return success(event.value);
+  return failure("event field must be kind, target, window, checked, or value");
 }
 
 Result Context::event_text(std::int64_t snapshot) {
@@ -616,7 +801,8 @@ Result Context::destroy_widget(std::int64_t handle) {
   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
   if (node->kind == Kind::window)
     return failure("destroy_widget requires a non-window widget; use close for windows");
-  if (auto result = Call().number(methods.remove, static_cast<jlong>(handle)); !result) return result;
+  if (node->menu()) impl_->nodes.at(node->window).menus_changed = true;
+  else if (auto result = Call().number(methods.remove, static_cast<jlong>(handle)); !result) return result;
   impl_->forget(handle);
   return success();
 }

@@ -82,14 +82,14 @@ def programs(tools, target):
 def interface(tools, target):
     failures = 0
     with tempfile.TemporaryDirectory(prefix="nil-mobile-ui-") as directory:
-        project, tests = test_ui.suite_project(tools, Path(directory))
-        program = BUILD[target](project, ("--test",))
-        for test in tests:
-            code, output, error = execute(target, program, test["id"], cwd=program.parent)
-            passed = code == 77  # niltest's code for a completed test
-            failures += not passed
-            print(f"{'ok  ' if passed else 'FAIL'} {target} suite: {test['name']}"
-                  + ("" if passed else f"\nexit {code} {output[-600:]!r} {error[-600:]}"))
+        for project, tests in test_ui.suite_projects(tools, Path(directory)):
+            program = BUILD[target](project, ("--test",))
+            for test in tests:
+                code, output, error = execute(target, program, test["id"], cwd=program.parent)
+                passed = code == 77  # niltest's code for a completed test
+                failures += not passed
+                print(f"{'ok  ' if passed else 'FAIL'} {target} suite: {test['name']}"
+                      + ("" if passed else f"\nexit {code} {output[-600:]!r} {error[-600:]}"))
     return failures
 
 
@@ -97,7 +97,10 @@ def package(tools, target):
     """The notes example ends at once with an error when it cannot find its picture."""
     program = BUILD[target](nilmobile.Project(ROOT / "examples" / "notes", tools))
     with tempfile.TemporaryDirectory(prefix="nil-mobile-elsewhere-") as elsewhere:
+        os.environ["XDG_DATA_HOME"] = elsewhere  # Not the user's own notes.
         code, output, error = execute(target, program, cwd=elsewhere, timeout=10)
+        if target == "desktop" and not (Path(elsewhere) / "software.exec.nilmobile.notes").is_dir():
+            code, error = "no data directory", error
     passed = code == "timeout"
     print(f"{'ok  ' if passed else 'FAIL'} {target} notes: finds its assets from another directory"
           + ("" if passed else f"\nexit {code} {output!r} {error[-600:]}"))
@@ -122,6 +125,9 @@ def main() -> int:
         with os.fdopen(reading) as number:
             os.environ["DISPLAY"] = f":{number.readline().strip()}"
         os.environ["GDK_BACKEND"] = "x11"
+        # Nothing reaches the desktop this runs on: no bus, portal or settings.
+        os.environ.update(GSETTINGS_BACKEND="memory", GIO_USE_VFS="local", GTK_A11Y="none", GTK_USE_PORTAL="0",
+                          DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
         os.environ.pop("WAYLAND_DISPLAY", None)
     try:
         return 1 if sum(PARTS[part](tools, target) for target in args.target or BUILD

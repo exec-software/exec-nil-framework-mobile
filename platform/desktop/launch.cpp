@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #endif
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -53,6 +54,32 @@ std::filesystem::path program() {
 }
 #endif
 
+#ifdef NIL_DATA_NAME
+// Where this application may keep its files. The directory beside a program is
+// often not writable, and a home directory has a customary place for them.
+void provide_data_directory() {
+  if (std::getenv("NIL_DATA_DIRECTORY")) return;
+  std::error_code error;
+#ifdef _WIN32
+  const wchar_t *base = _wgetenv(L"LOCALAPPDATA");
+  if (!base || !*base) return;
+  const auto directory = std::filesystem::path(base) / NIL_DATA_NAME;
+  std::filesystem::create_directories(directory, error);
+  if (!error) _wputenv_s(L"NIL_DATA_DIRECTORY", directory.c_str());
+#else
+  const char *data = std::getenv("XDG_DATA_HOME"), *home = std::getenv("HOME");
+  std::filesystem::path base(data ? data : "");
+  if (!base.is_absolute()) { // The specification ignores relative paths.
+    if (!home || !*home) return;
+    base = std::filesystem::path(home) / ".local" / "share";
+  }
+  const auto directory = base / NIL_DATA_NAME;
+  std::filesystem::create_directories(directory, error);
+  if (!error) setenv("NIL_DATA_DIRECTORY", directory.c_str(), 1);
+#endif
+}
+#endif
+
 // A program started from a menu, a shortcut or another directory still finds
 // the "assets/..." files packaged beside it.
 [[maybe_unused]] const bool ready = [] {
@@ -65,6 +92,9 @@ std::filesystem::path program() {
   InitCommonControlsEx(&controls);
 #endif
   std::error_code error;
+#ifdef NIL_DATA_NAME
+  provide_data_directory();
+#endif
   const auto directory = program().parent_path();
   if (!directory.empty() && std::filesystem::is_directory(directory / "assets", error))
     std::filesystem::current_path(directory, error);

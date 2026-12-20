@@ -16,11 +16,15 @@ import argparse
 import concurrent.futures
 import json
 import os
+import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -114,8 +118,172 @@ class Project:
             self.root / self.config["entry"], "-o", output)
 
 
+class Icon:
+    """The project's icon: a square PNG of 8-bit RGB or RGBA without interlacing."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        try:
+            raw = path.read_bytes()
+            if raw[:8] != b"\x89PNG\r\n\x1a\n":
+                raise ValueError("it is not a PNG")
+            chunks, offset = [], 8
+            while offset + 8 <= len(raw):
+                size = int.from_bytes(raw[offset:offset + 4], "big")
+                chunks.append((raw[offset + 4:offset + 8], raw[offset + 8:offset + 8 + size]))
+                offset += size + 12
+            self.size, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
+            if depth != 8 or color not in (2, 6) or interlace or self.size != height or not 256 <= self.size <= 2048:
+                raise ValueError("it must be square, 256 to 2048 pixels, 8-bit RGB or RGBA, not interlaced")
+            self.rows = self._unfilter(zlib.decompress(b"".join(data for name, data in chunks if name == b"IDAT")),
+                                       4 if color == 6 else 3)
+        except (OSError, ValueError, IndexError, struct.error, zlib.error) as reason:
+            raise Failure(f"icon {path} cannot be used: {reason}") from None
+
+    def _unfilter(self, data: bytes, channels: int) -> list:
+        """Rows of RGBA bytes."""
+        stride, rows, above = self.size * channels, [], bytes(self.size * channels)
+        if len(data) != (stride + 1) * self.size:
+            raise ValueError("its pixel data is incomplete")
+        for start in range(0, len(data), stride + 1):
+            kind, row = data[start], bytearray(data[start + 1:start + 1 + stride])
+            for index in range(stride):
+                left = row[index - channels] if index >= channels else 0
+                up, corner = above[index], above[index - channels] if index >= channels else 0
+                if kind == 1:
+                    row[index] = (row[index] + left) & 255
+                elif kind == 2:
+                    row[index] = (row[index] + up) & 255
+                elif kind == 3:
+                    row[index] = (row[index] + (left + up) // 2) & 255
+                elif kind == 4:
+                    guess = left + up - corner
+                    near = min((abs(guess - left), 0, left), (abs(guess - up), 1, up), (abs(guess - corner), 2, corner))
+                    row[index] = (row[index] + near[2]) & 255
+                elif kind:
+                    raise ValueError("it uses an unknown filter")
+            above = bytes(row)
+            rows.append(above if channels == 4 else
+                        b"".join(above[at:at + 3] + b"\xff" for at in range(0, stride, 3)))
+        return rows
+
+    def scaled(self, size: int) -> bytes:
+        """A PNG of this many pixels on each side, averaging the pixels it covers."""
+        output = bytearray()
+        edges = [index * self.size // size for index in range(size + 1)]
+        for top, bottom in zip(edges, edges[1:]):
+            output.append(0)
+            for left, right in zip(edges, edges[1:]):
+                pixels = [row[at:at + 4] for row in self.rows[top:bottom] for at in range(left * 4, right * 4, 4)]
+                alpha = sum(pixel[3] for pixel in pixels)
+                output += bytes([*(sum(pixel[part] * pixel[3] for pixel in pixels) // max(alpha, 1) for part in range(3)),
+                                 alpha // len(pixels)])
+
+        def chunk(name: bytes, data: bytes) -> bytes:
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(bytes(output), 9)) + chunk(b"IEND", b""))
+
+    def windows(self) -> bytes:
+        """An ICO file with the sizes Windows asks for."""
+        sizes = (16, 20, 24, 32, 40, 48, 64, 256)
+        pictures = [self.scaled(size) for size in sizes]
+        header, offset = struct.pack("<HHH", 0, 1, len(sizes)), 6 + 16 * len(sizes)
+        for size, picture in zip(sizes, pictures):
+            header += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(picture), offset)
+            offset += len(picture)
+        return header + b"".join(pictures)
+
+
+def project_icon(project: Project) -> Icon | None:
+    name = mobile_config(project).get("icon")
+    if name is None:
+        return None
+    path = (project.root / str(name)).resolve()
+    if not path.is_relative_to(project.root):
+        raise Failure("the icon must be inside the project")
+    return Icon(path)
+
+
+def android_icon(project: Project, tools: Toolchain, work: Path) -> Path | None:
+    """Compiled resources with an adaptive icon, which Android crops to the device's shape."""
+    icon = project_icon(project)
+    if icon is None:
+        return None
+    background = str(mobile_config(project).get("iconBackground", "#FFFFFF"))
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", background):
+        raise Failure("iconBackground must be a color such as #1E88E5")
+    resources, output = work / "resources", work / "resources.zip"
+    shutil.rmtree(resources, ignore_errors=True)
+    files = {
+        "mipmap-anydpi-v26/icon.xml": """<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/icon_background"/>
+  <foreground android:drawable="@drawable/icon_foreground"/>
+</adaptive-icon>
+""",
+        # Devices show the middle two thirds at most; this keeps the corners.
+        "drawable/icon_foreground.xml": """<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/icon_picture" android:inset="24%"/>
+""",
+        "values/colors.xml": f"""<?xml version="1.0" encoding="utf-8"?>
+<resources><color name="icon_background">{background}</color></resources>
+"""}
+    for name, content in files.items():
+        (resources / name).parent.mkdir(parents=True, exist_ok=True)
+        (resources / name).write_text(content, encoding="utf-8")
+    (resources / "drawable-nodpi").mkdir()
+    (resources / "drawable-nodpi/icon_picture.png").write_bytes(icon.path.read_bytes())
+    run(tools.build_tools / "aapt2", "compile", "--dir", resources, "-o", output)
+    return output
+
+
+def package_linux(project: Project, package: Path, archive: Path) -> None:
+    """Adds what a desktop needs to list the program, and writes the archive to hand out."""
+    mobile, icon = mobile_config(project), project_icon(project)
+    label = str(mobile.get("label", project.name))
+    if any(ord(character) < 32 for character in label) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", project.name):
+        raise Failure("the project's name or label cannot be used in a desktop entry")
+    picture = package / f"{project.name}.png"
+    picture.unlink(missing_ok=True)
+    if icon:
+        picture.write_bytes(icon.scaled(256))
+    identifier = str(mobile.get("identifier", project.name))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identifier):
+        raise Failure("the project's identifier cannot name a directory")
+    script = (ROOT / "platform/linux/install.sh").read_text(encoding="utf-8")
+    escaped = label.replace("\\", "\\\\").replace("'", "'\\''")  # For the entry, then for the shell.
+    for key, value in {"NAME": project.name, "IDENTIFIER": identifier, "LABEL": escaped}.items():
+        script = script.replace(f"@{key}@", value)
+    install = package / "install.sh"
+    install.write_text(script, encoding="utf-8")
+    install.chmod(0o755)
+    with tarfile.open(archive, "w:gz") as output:
+        for path in (project.name, "install.sh", *([picture.name] if icon else []), *(["assets"] if (package / "assets").is_dir() else [])):
+            output.add(package / path, f"{project.name}/{path}",
+                       filter=lambda entry: entry.replace(
+                           uid=0, gid=0, uname="", gname="", mode=0o755 if entry.mode & 0o100 else 0o644, deep=False))
+
+
 def uses_database(nil: Path) -> bool:
     return b"nil__std__db__" in nil.read_bytes()
+
+
+def mobile_config(project: Project) -> dict:
+    path = project.root / "nil.mobile.nildata"
+    return project.tools.read(path) if path.is_file() else {}
+
+
+def data_options(project: Project, nil: Path) -> tuple:
+    """Names the data directory for programs that ask for one, and only those."""
+    if b"NIL_DATA_DIRECTORY" not in nil.read_bytes():
+        return ()
+    identifier = str(mobile_config(project).get("identifier", project.name))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identifier):
+        raise Failure("the project's name or identifier cannot name a data directory")
+    return (f'-DNIL_DATA_NAME="{identifier}"',)
 
 
 def stage(project: Project, target: str, options: tuple) -> tuple[Path, Path, Path]:
@@ -139,15 +307,16 @@ def build_desktop(project: Project, options: tuple = ()) -> Path:
     work, package, nil = stage(project, "desktop", options)
     program, launch, output = work / "program.o", work / "launch.o", package / project.name
     run(tools.nil / "nilassembler", "-o", program, nil, capture=True)
-    run("c++", "-std=c++17", "-O2", "-c", ROOT / "platform/desktop/launch.cpp", "-o", launch)
+    run("c++", "-std=c++17", "-O2", *data_options(project, nil), "-c", ROOT / "platform/desktop/launch.cpp", "-o", launch)
     run(tools.nil / "nillinker", "--runtime", tools.nil, "-o", output, program, launch, capture=True)
+    if b"ui.v1.window" in nil.read_bytes():
+        package_linux(project, package, work / f"{project.name}-linux-{platform.machine()}.tar.gz")
     return output
 
 
 def windows_resources(project: Project) -> str:
     """A resource script: the manifest, and what Windows shows about the file."""
-    path = project.root / "nil.mobile.nildata"
-    mobile = project.tools.read(path) if path.is_file() else {}
+    mobile = mobile_config(project)
     label, version = str(mobile.get("label", project.name)), str(mobile.get("versionName", "0.0.0"))
     numbers = ([min(int(part), 65535) for part in re.findall(r"\d+", version)] + [0] * 4)[:4]
 
@@ -181,14 +350,18 @@ def build_windows(project: Project, options: tuple = ()) -> Path:
     work, package, nil = stage(project, "windows", options)
     program, script, resources = work / "program.obj", work / "app.rc", work / "app.res.o"
     run(tools.nil / "nilassembler", "--target", "x86_64-w64-windows-gnu", "-o", program, nil, capture=True)
-    script.write_text(windows_resources(project), encoding="utf-8")
-    run(MINGW + "windres", "-c", "65001", "-i", script, "-o", resources)
+    resources_text, icon = windows_resources(project), project_icon(project)
+    if icon:
+        (work / "app.ico").write_bytes(icon.windows())
+        resources_text += '1 ICON "app.ico"\n'
+    script.write_text(resources_text, encoding="utf-8")
+    run(MINGW + "windres", "-c", "65001", "-I", work, "-i", script, "-o", resources)
     # A console program opens a console when started from the desktop, as it
     # should. One with windows must not.
     windowed = ("-mwindows", "-DNIL_WINDOWED") if b"ui.v1.window" in nil.read_bytes() else ()
     output = package / f"{project.name}.exe"
     run(tools.mingw, "-std=c++17", "-O2", "-D_WIN32_WINNT=0x0A00", "-static", "-s", "-Wall", "-Wextra",
-        *windowed, ROOT / "platform/desktop/launch.cpp", program, resources, tools.windows_runtime,
+        *windowed, *data_options(project, nil), ROOT / "platform/desktop/launch.cpp", program, resources, tools.windows_runtime,
         "-Wl,--wrap=exit", "-Wl,--gc-sections", "-Wl,--dynamicbase", "-Wl,--high-entropy-va", "-Wl,--nxcompat",
         "-lws2_32", "-lcomctl32", "-luser32", "-lgdi32", "-o", output)
     files = [output]
@@ -229,7 +402,7 @@ def android_manifest(project: Project, tools: Toolchain, debuggable: bool) -> st
     android:versionCode="{int(mobile["versionCode"])}"
     android:versionName={quoteattr(str(mobile["versionName"]))}>
   <uses-sdk android:minSdkVersion="{tools.min_api}" android:targetSdkVersion="{target}"/>
-  <application android:label={quoteattr(mobile["label"])} android:allowBackup="false"
+  <application android:label={quoteattr(mobile["label"])}{' android:icon="@mipmap/icon"' if mobile.get("icon") else ''} android:allowBackup="false"
       android:debuggable="{str(debuggable).lower()}" android:extractNativeLibs="false"
       android:theme="@android:style/Theme.DeviceDefault.DayNight">
     <activity android:name="software.exec.nilmobile.HostActivity" android:exported="true"
@@ -291,8 +464,9 @@ def build_android(project: Project, abis: list[str], release: bool, options: tup
         dex = pool.submit(build_dex, tools, work)
         libraries = {abi: pool.submit(build_library, tools, nil, work, abi) for abi in abis}
         unaligned = work / "unaligned.apk"
+        icon = android_icon(project, tools, work)
         run(tools.build_tools / "aapt2", "link", "--manifest", manifest,
-            "-I", tools.platform / "android.jar", "-o", unaligned)
+            "-I", tools.platform / "android.jar", "-o", unaligned, *([icon] if icon else []))
         with zipfile.ZipFile(unaligned, "a") as package:
             package.write(dex.result(), "classes.dex", zipfile.ZIP_DEFLATED)
             for abi, library in libraries.items():

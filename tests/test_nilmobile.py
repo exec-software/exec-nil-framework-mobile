@@ -2,10 +2,15 @@
 """Checks for nilmobile that need neither an SDK nor a device."""
 import importlib.machinery
 import importlib.util
+import os
 import pathlib
+import shutil
+import struct
+import subprocess
 import tempfile
 import types
 import unittest
+import zlib
 import xml.etree.ElementTree as ElementTree
 from unittest import mock
 
@@ -65,6 +70,89 @@ class Windows(unittest.TestCase):
     def test_a_label_cannot_add_resources(self):
         with self.assertRaises(nilmobile.Failure):
             self.resources(label="App\n2 24 other.manifest")
+
+
+class Icons(unittest.TestCase):
+    def png(self, size, filters, channels=4, **header):
+        """A gradient, stored with the given row filters in turn."""
+        rows = [bytes(value for x in range(size) for value in (x % 256, y % 256, (x + y) % 256, 255)[:channels])
+                for y in range(size)]
+        data, above = b"", bytes(size * channels)
+        for y, row in enumerate(rows):
+            kind = filters[y % len(filters)]
+            encoded = bytearray([kind])
+            for i, value in enumerate(row):
+                a = row[i - channels] if i >= channels else 0
+                b, c = above[i], above[i - channels] if i >= channels else 0
+                p = a + b - c
+                paeth = min((abs(p - a), 0, a), (abs(p - b), 1, b), (abs(p - c), 2, c))[2]
+                encoded.append((value - (0, a, b, (a + b) // 2, paeth)[kind]) % 256)
+            data += encoded
+            above = row
+        fields = {"width": size, "height": size, "depth": 8, "color": 6 if channels == 4 else 2, "interlace": 0, **header}
+
+        def chunk(name, body):
+            return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(
+            ">IIBBBBB", fields["width"], fields["height"], fields["depth"], fields["color"], 0, 0, fields["interlace"])) \
+            + chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b"")
+
+    def load(self, raw):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "icon.png"
+            path.write_bytes(raw)
+            return nilmobile.Icon(path)
+
+    def test_every_filter_decodes(self):
+        for channels in (3, 4):
+            icon = self.load(self.png(256, (0, 1, 2, 3, 4), channels))
+            for y in (0, 1, 2, 3, 4, 255):
+                self.assertEqual(icon.rows[y], bytes(v for x in range(256) for v in (x, y, (x + y) % 256, 255)))
+
+    def test_scaled_sizes_read_back(self):
+        icon = self.load(self.png(256, (4,)))
+        again = self.load(icon.scaled(256))
+        self.assertEqual(again.rows, icon.rows)
+        kinds = icon.windows()
+        reserved, kind, count = struct.unpack("<HHH", kinds[:6])
+        self.assertEqual((reserved, kind, count), (0, 1, 8))
+        for index in range(count):
+            size, offset = struct.unpack("<II", kinds[6 + index * 16 + 8:6 + index * 16 + 16])
+            self.assertEqual(kinds[offset:offset + 4], b"\x89PNG")
+            self.assertLessEqual(offset + size, len(kinds))
+
+    def test_unsuitable_pictures_are_refused(self):
+        good = self.png(256, (0,))
+        for raw in (b"", b"GIF89a", good[:200], self.png(128, (0,)), self.png(256, (0,), height=255),
+                    self.png(256, (0,), depth=16), self.png(256, (0,), interlace=1), self.png(256, (0,), color=3)):
+            with self.subTest(raw[:30]), self.assertRaises(nilmobile.Failure):
+                self.load(raw)
+
+
+class LinuxPackage(unittest.TestCase):
+    def test_a_label_is_only_a_label(self):
+        """Installs into a temporary home; the label would otherwise run commands."""
+        label = "It's $(touch broken) `touch broken` 100% \\ \"x\""
+        with tempfile.TemporaryDirectory(prefix="nil mobile $x ") as directory:
+            root = pathlib.Path(directory)
+            (root / "nil.mobile.nildata").touch()
+            package, home = root / "app", root / "home"
+            package.mkdir()
+            (package / "app").write_text("#!/bin/sh\n")
+            mobile = {"label": label, "identifier": "com.example.app"}
+            project = types.SimpleNamespace(root=root, name="app", tools=types.SimpleNamespace(read=lambda path: mobile))
+            nilmobile.package_linux(project, package, root / "app.tar.gz")
+            environment = {"PATH": os.environ["PATH"], "HOME": str(home)}
+            subprocess.run([package / "install.sh"], check=True, env=environment, cwd=root, capture_output=True)
+            data = home / ".local/share"
+            entry = (data / "applications/app.desktop").read_text()
+            self.assertIn("Name=" + label.replace("\\", "\\\\") + "\n", entry)
+            self.assertFalse(list(root.rglob("broken")))
+            self.assertTrue((data / "nil-apps/com.example.app/app").is_file())
+            if shutil.which("desktop-file-validate"):
+                subprocess.run(["desktop-file-validate", data / "applications/app.desktop"], check=True)
+            subprocess.run([data / "nil-apps/com.example.app/install.sh", "--remove"], check=True, env=environment, capture_output=True)
+            self.assertFalse([path for path in data.rglob("*") if path.is_file() and path.name != "mimeinfo.cache"])
 
 
 class Devices(unittest.TestCase):

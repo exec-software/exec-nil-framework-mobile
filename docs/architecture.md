@@ -38,7 +38,7 @@ exactly one place.
 ## Packaging without Gradle
 
 `nilmobile` calls `aapt2`, `javac`, `d8`, `zipalign` and `apksigner` directly.
-The Android host is one small Java class with no library dependencies, so
+The Android host is a few small Java classes with no library dependencies, so
 Gradle would add a daemon, a plugin version to track and a network dependency
 without doing work we need. Publishing to Google Play needs an App Bundle;
 that step, or an exported Gradle project, is future work.
@@ -57,6 +57,12 @@ MinGW runtime here is our own build of the same sources.
 - A Windows program that uses `nil.std.ui` has no console. Its output goes to
   the terminal it was started from. Without one, an error that ends the program
   appears in a message box.
+
+- A program that reads `NIL_DATA_DIRECTORY` finds its own data directory there,
+  created if necessary. The build enables this only for programs that mention
+  the variable, so others leave nothing in the user's home.
+
+`nilmobile` scales the project's icon itself, so it needs no image tools.
 
 `platform/windows/app.manifest` selects the current Windows controls, UTF-8, and
 Windows' own scaling on high-density screens.
@@ -89,6 +95,15 @@ providers.
   density-independent units. Widgets nest at most 64 deep.
 - **Scroll areas.** A window scrolls as a whole, and a scroll area inside it
   keeps a drag for itself only while it has something to scroll.
+- **Menus.** The title bar's menu holds the program's menus. Shortcuts work with
+  an attached keyboard.
+- **Dialogs.** They belong to an activity, so open ones are kept and shown
+  again when Android replaces it.
+- **Chosen files.** Programs work with paths, but Android hands out documents.
+  A document opened through the file picker is copied to a private file. A
+  document chosen for saving gets a private file too, copied to the document
+  each time the program has written and closed it, and once more before the
+  program ends. These files are deleted at the next start.
 - **Images.** The framework's shared code reads and bounds the file. Pictures
   over 4096 pixels on a side are decoded at a reduced size, because Android
   refuses to draw very large bitmaps; the reported size is the file's own.
@@ -97,7 +112,8 @@ providers.
   `assets/picture.png` works on both platforms. Updating replaces these files.
 - **Lifetime.** Views belong to the process, not the activity, so rotation and
   activity recreation keep the program's state. Light or dark appearance is
-  therefore chosen at launch and kept until the program ends.
+  therefore chosen at launch and kept until the program ends. `Suspended` and
+  `Resumed` events follow the activity's `onStop` and `onStart`.
 
 ## Games
 

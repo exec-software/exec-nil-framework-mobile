@@ -3,6 +3,7 @@ object
   schema is "nil.mobile.v1"
   identifier is "software.exec.nilmobile.notes"
   label is "Notes"
+  icon is "assets/icon.png"
   versionCode is 1
   versionName is "0.1.0"
 end object

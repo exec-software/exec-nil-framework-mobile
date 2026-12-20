@@ -123,6 +123,7 @@ public final class HostActivity extends Activity {
         android.util.Log.i("nilapp", "[exited with " + code + "]");
         append("\n[exited with " + code + "]\n");
         if (!Ui.used()) return;
+        Dialogs.flush();
         ui.post(() -> {
             if (current != null) current.finishAndRemoveTask();
             // Not System.exit: that runs native destructors under live threads.
@@ -195,6 +196,30 @@ public final class HostActivity extends Activity {
             if (output.length() > MAX_CHARS) output.delete(0, output.length() - MAX_CHARS);
             if (current != null) current.render();
         });
+    }
+
+    @Override public boolean onPrepareOptionsMenu(android.view.Menu menu) {
+        menu.clear();
+        if (Ui.showing()) Menus.fill(Ui.top(), menu);
+        return true; // After one refusal Android ignores every later menu.
+    }
+
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        return Ui.showing() && Menus.shortcut(Ui.top(), event) || super.dispatchKeyEvent(event);
+    }
+
+    @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
+        Dialogs.picked(request, result, data);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        Ui.suspend(false);
+    }
+
+    @Override protected void onStop() {
+        if (!isChangingConfigurations() && !isFinishing()) Ui.suspend(true);
+        super.onStop();
     }
 
     private void render() {

@@ -22,7 +22,7 @@ loader = importlib.machinery.SourceFileLoader("nilmobile", str(ROOT / "nilmobile
 nilmobile = importlib.util.module_from_spec(importlib.util.spec_from_loader("nilmobile", loader))
 loader.exec_module(nilmobile)
 
-SUITE = ROOT / ".deps/framework/tests/ui/gtk_desktop.matrix"
+SUITES = [ROOT / ".deps/framework/tests/ui" / name for name in ("gtk_desktop.matrix", "desktop_controls.matrix")]
 ACTIVITY = "software.exec.nilmobile.HostActivity"
 
 
@@ -81,16 +81,20 @@ def wait(condition, seconds=15):
     return None
 
 
-def suite_project(tools, root):
-    """A project made of the framework's own interface tests, and those tests."""
-    (root / "src").mkdir()
-    shutil.copy(SUITE, root / "src" / "main.matrix")
+def suite_projects(tools, root):
+    """One project for each of the framework's own interface suites, with its tests."""
+    return [suite_project(tools, root / suite.stem, suite) for suite in SUITES]
+
+
+def suite_project(tools, root, suite):
+    (root / "src").mkdir(parents=True)
+    shutil.copy(suite, root / "src" / "main.matrix")
     for name in ("nil.project.nildata", "nil.mobile.nildata"):
         config = (ROOT / "examples/hello-matrix" / name).read_text()
         (root / name).write_text(config.replace("hello-matrix", "ui-suite").replace("hellomatrix", "uisuite"))
     listed = nilmobile.run(tools.nil / "nilcompiler", "--test-list", "-I", tools.nil / "nilstd",
                            root / "src" / "main.matrix", capture=True)
-    tests = [test for test in json.loads(listed)["tests"] if test["suite"].startswith("nil.std.ui.gtk")]
+    tests = [test for test in json.loads(listed)["tests"] if test["suite"].startswith(("nil.std.ui.gtk", "nil.std.ui.desktop"))]
     assert tests, "the framework suite has no tests"
     return nilmobile.Project(root, tools), tests
 
@@ -98,16 +102,16 @@ def suite_project(tools, root):
 def framework_suite(tools, device, abis):
     failures = 0
     with tempfile.TemporaryDirectory(prefix="nil-mobile-ui-") as directory:
-        project, tests = suite_project(tools, Path(directory))
-        device.install(nilmobile.build_android(project, abis, False, ("--test",)))
         identifier = "software.exec.nilmobile.uisuite"
-        for test in tests:
-            since = device.clock()
-            device.start(identifier, test["id"])
-            log = wait(lambda: (text := device.log(since)) and "[exited with" in text and text, 30) or device.log(since)
-            passed = "[exited with 77]" in log  # niltest's code for a completed test
-            failures += not passed
-            print(f"{'ok  ' if passed else 'FAIL'} suite: {test['name']}" + ("" if passed else f"\n{log[-1500:]}"))
+        for project, tests in suite_projects(tools, Path(directory)):
+            device.install(nilmobile.build_android(project, abis, False, ("--test",)))
+            for test in tests:
+                since = device.clock()
+                device.start(identifier, test["id"])
+                log = wait(lambda: (text := device.log(since)) and "[exited with" in text and text, 30) or device.log(since)
+                passed = "[exited with 77]" in log  # niltest's code for a completed test
+                failures += not passed
+                print(f"{'ok  ' if passed else 'FAIL'} suite: {test['name']}" + ("" if passed else f"\n{log[-1500:]}"))
         nilmobile.run(*device.adb, "uninstall", identifier, capture=True)
     return failures
 
@@ -152,8 +156,20 @@ def counter(tools, device, abis):
 
 
 def notes(tools, device, abis):
+    """Uses an identifier of its own, so it never touches notes someone has written."""
+    with tempfile.TemporaryDirectory(prefix="nil-mobile-notes-") as directory:
+        root = Path(directory) / "notes"
+        shutil.copytree(ROOT / "examples/notes", root, ignore=shutil.ignore_patterns("build"))
+        config = root / "nil.mobile.nildata"
+        config.write_text(config.read_text().replace("nilmobile.notes", "nilmobile.notestest"))
+        try:
+            return notes_checks(tools, device, abis, nilmobile.Project(root, tools))
+        finally:
+            nilmobile.run(*device.adb, "uninstall", "software.exec.nilmobile.notestest", capture=True)
+
+
+def notes_checks(tools, device, abis, project):
     failures = 0
-    project = nilmobile.Project(ROOT / "examples/notes", tools)
     identifier = tools.read(project.root / "nil.mobile.nildata")["identifier"]
     device.install(nilmobile.build_android(project, abis, False))
 
@@ -167,7 +183,9 @@ def notes(tools, device, abis):
         return [node for node in device.nodes(identifier) if node.get("content-desc") == text]
 
     def editor():
-        return next(node for node in device.nodes(identifier) if node.get("class") == "android.widget.EditText")
+        found = wait(lambda: [node for node in device.nodes(identifier) if node.get("class") == "android.widget.EditText"])
+        assert found, "the editor is not on the screen"
+        return found[0]
 
     device.start(identifier)
     check("the packaged picture is shown", lambda: described("A notebook"))
@@ -176,7 +194,7 @@ def notes(tools, device, abis):
     draft, save = editor(), device.screen(identifier)["Save note"]
     for number in range(1, 8):
         device.tap(draft)
-        device.shell(f"input text milk{number}; input keyevent KEYCODE_ENTER; input text bread")
+        device.shell(f"input text milk{number}; sleep 0.3; input keyevent KEYCODE_ENTER; sleep 0.3; input text bread")
         time.sleep(0.5)
         device.tap(save)
         time.sleep(0.5)
@@ -195,12 +213,122 @@ def notes(tools, device, abis):
     for _ in range(6):
         device.shell(f"input swipe {middle} {top + 20} {middle} {bottom - 20} 200")
     check("dragging the list returns to the first note", lambda: "Note 1" in device.screen(identifier))
-    device.tap(device.screen(identifier)["Close"])
+    # Leaving the program lets it keep the draft, even if Android then ends it.
+    device.tap(editor())
+    device.shell("input text unfinished; sleep 0.3; input keyevent KEYCODE_HOME")
+    # Android refuses while it still counts the program as recently used.
+    check("Android ends it in the background",
+          lambda: device.shell(f"am kill {identifier}") is not None and not device.running(identifier))
+    device.shell(f"am start -W -n {identifier}/{ACTIVITY}")
+    check("the draft returns after that", lambda: editor().get("text") == "unfinished")
+    check("so do the notes", lambda: "Note 1" in device.screen(identifier))
+    device.shell("input keyevent KEYCODE_BACK")
+    time.sleep(1)
+    if device.running(identifier):
+        device.tap(device.screen(identifier)["Close"])
     check("its Close button ends it", lambda: not device.running(identifier))
     return failures
 
 
-PARTS = {"suite": framework_suite, "counter": counter, "notes": notes}
+def gallery(tools, device, abis):
+    return gallery_part(tools, device, abis)
+
+
+def dialogs(tools, device, abis):
+    return gallery_part(tools, device, abis, gallery_dialogs)
+
+
+def files(tools, device, abis):
+    return gallery_part(tools, device, abis, gallery_files)
+
+
+def gallery_part(tools, device, abis, steps=None):
+    failures = 0
+    project = nilmobile.Project(ROOT / "examples/gallery", tools)
+    identifier = tools.read(project.root / "nil.mobile.nildata")["identifier"]
+    device.install(nilmobile.build_android(project, abis, False))
+
+    def check(name, condition):
+        nonlocal failures
+        passed = bool(wait(condition))
+        failures += not passed
+        print(f"{'ok  ' if passed else 'FAIL'} gallery: {name}")
+
+    def anywhere():
+        """Menus, dialogs and the file picker are separate windows, some of other programs."""
+        device.shell("uiautomator dump /sdcard/nil-mobile-ui.xml >/dev/null 2>&1; true")
+        text = device.shell("cat /sdcard/nil-mobile-ui.xml; rm -f /sdcard/nil-mobile-ui.xml")
+        found = {}
+        for node in ElementTree.fromstring(text[text.index("<?xml"):].strip().encode()).iter("node"):
+            for name in (node.get("text"), node.get("content-desc")):
+                if name:
+                    found.setdefault(name, node)
+        return found
+
+    def press(*names):
+        for name in names:
+            found = wait(lambda: [node for text, node in anywhere().items() if text.casefold() == name.casefold()])
+            if not found:
+                print(f"     gallery: nothing to press called {name}")
+                return
+            device.tap(found[0])
+            time.sleep(0.4)
+
+    def shows(text):
+        return lambda: text in anywhere()
+
+    device.start(identifier)
+    check("opens", shows("Ready"))
+    if steps:
+        steps(device, identifier, check, press, shows)
+        return failures
+    start = anywhere()
+    check("the password field hides its text",
+          lambda: any(node.get("password") == "true" for node in device.nodes(identifier)))
+    device.tap(start["Large"])
+    check("a radio button reports", shows("Size: large"))
+    check("and clears the other", lambda: anywhere()["Small"].get("checked") == "false")
+    device.tap(start["Volume"])
+    check("the slider reports", shows("Volume 10"))
+    device.tap(start["Dublin"])
+    check("the list reports", shows("Place 3"))
+    press("Red", "Blue & white")
+    check("the drop-down reports", shows("Colour 2"))
+    press("More options", "Edit", "Controls enabled")
+    check("a checkable menu item reports", shows("Controls enabled: no"))
+    check("and disables the controls", lambda: anywhere()["Large"].get("enabled") == "false")
+    device.shell("input keycombination KEYCODE_CTRL_LEFT KEYCODE_SHIFT_LEFT KEYCODE_C")
+    check("a keyboard shortcut works", shows("Copied"))
+    press("More options", "Edit", "Show clipboard")
+    check("the clipboard returns the copied text", shows("Clipboard: Controls enabled: no"))
+    return failures
+
+
+def gallery_dialogs(device, identifier, check, press, shows):
+    press("Reset…")
+    check("a question appears", shows("The volume returns to zero."))
+    press("Cancel")
+    check("cancel declines", shows("Accepted: no"))
+    press("Reset…", "OK")
+    check("OK accepts", shows("Accepted: yes"))
+    press("About")
+    device.shell("input keyevent KEYCODE_BACK")
+    check("Back dismisses a message", shows("Accepted: no"))
+    press("More options", "File", "Quit")
+    check("Quit ends it", lambda: not device.running(identifier))
+
+
+def gallery_files(device, identifier, check, press, shows):
+    device.shell("rm -f /sdcard/Download/status*.txt")
+    press("More options", "File", "Save as…", "Save")
+    check("a file is saved where the user chose", shows("Saved"))
+    check("with the program's content", lambda: "Ready" in device.shell("cat /sdcard/Download/status.txt 2>/dev/null; true"))
+    press("More options", "File", "Open text…", "status.txt")
+    check("a chosen file can be read", shows("Read: Ready"))
+    device.shell("rm -f /sdcard/Download/status*.txt")
+
+
+PARTS = {"suite": framework_suite, "counter": counter, "notes": notes, "gallery": gallery, "dialogs": dialogs, "files": files}
 
 
 def main() -> int:
