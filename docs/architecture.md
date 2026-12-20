@@ -117,9 +117,25 @@ providers.
 
 ## Games
 
-Games will get a separate module: a GPU surface, touch, frame timing and audio.
-It can share this layer's windows, lifecycle and event queue, but controls will
-not be built from it, because text input and accessibility come with Android's.
+Games use `nil.std.game`, a framework module of its own. Its shared C++ core
+draws, loads pictures, sounds and fonts, mixes sound and reports errors, so
+these are the same everywhere. A platform supplies a window, input, a sound
+output and OpenGL (ES 3.0 here) through `game_platform.hpp`. The framework has
+Linux and Windows; `platform/android/native/game_platform.cpp` and `Game.java`
+add Android:
+
+- **Surface.** A `SurfaceView` fills the screen, with the system bars hidden and
+  black margins of equal width where the canvas has another shape or the screen
+  has a cutout. The canvas decides between portrait and landscape.
+- **Threads.** The program draws on its own thread and waits for the display
+  there. Android's main thread only passes on touches, keys and surface changes.
+- **Leaving.** When the surface goes away, the program gets one last frame in
+  which to save, then sleeps, and sound stops. The same process continues when
+  the player returns, with its pictures still loaded.
+- **Back.** It closes the window, like the close button on a computer.
+- **Sound.** AAudio plays what the shared mixer produces.
+
+A program uses either `nil.std.ui` or `nil.std.game` for its window, not both.
 
 ## iOS
 

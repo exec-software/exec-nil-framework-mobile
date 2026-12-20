@@ -150,6 +150,26 @@ class AuditTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual([item.rsplit(": ", 1)[1] for item in self.scan(body, path)], ["binary-file"])
 
+    def test_only_plain_example_waves_are_accepted(self) -> None:
+        def wave(tail: bytes = b"", samples: bytes = b"\0\1" * 8) -> bytes:
+            body = (b"WAVEfmt " + (16).to_bytes(4, "little") + b"\1\0\1\0" + (32000).to_bytes(4, "little")
+                    + (64000).to_bytes(4, "little") + b"\2\0\x10\0data" + len(samples).to_bytes(4, "little") + samples + tail)
+            return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+        name = "examples/sample/assets/tone.wav"
+        self.assertEqual(self.scan(wave(), name), [])
+        refused = {
+            "elsewhere": (wave(), "docs/tone.wav"),
+            "tags": (wave(b"LIST\x09\0\0\0synthetic"), name),
+            "trailing": (wave() + b"\0synthetic", name),
+            "truncated": (wave()[:-1], name),
+            "large": (wave(samples=b"\0" * 524288), name),
+            "under a picture's name": (wave(), "examples/sample/assets/icon.png"),
+        }
+        for label, (body, path) in refused.items():
+            with self.subTest(label):
+                self.assertEqual([item.rsplit(": ", 1)[1] for item in self.scan(body, path)], ["binary-file"])
+
     def test_unreadable_file_fails_closed_without_exception_details(self) -> None:
         self.file.write_text("safe")
         with patch.object(AUDIT, "tracked_files", return_value=[self.file]), \

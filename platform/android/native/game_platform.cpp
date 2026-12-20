@@ -1,0 +1,248 @@
+// nil.std.game on Android: the surface from Game.java with EGL and AAudio.
+// Defines both functions of the archive's own platform layer, so the linker
+// never loads that one.
+#include "game_platform.hpp"
+
+#include <EGL/egl.h>
+#include <aaudio/AAudio.h>
+#include <android/native_window_jni.h>
+#include <dlfcn.h>
+#include <jni.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+
+namespace ny::game {
+namespace {
+JavaVM *machine;
+jclass host;
+jmethodID open_method, close_method;
+
+// What the main thread hands to the program's thread.
+std::mutex lock;
+std::condition_variable changed;
+std::vector<Input> waiting;
+ANativeWindow *offered;
+std::uint64_t offer; // counts the surfaces handed over
+
+void push(Input input) {
+  std::lock_guard<std::mutex> guard(lock);
+  // Only movement may be dropped when a program does not read its input.
+  if (waiting.size() < 4096 || input.kind != Input::Kind::pointer || !input.down) waiting.push_back(std::move(input));
+  changed.notify_all();
+}
+
+JNIEnv *environment() {
+  JNIEnv *env = nullptr;
+  return machine && machine->AttachCurrentThread(&env, nullptr) == JNI_OK ? env : nullptr;
+}
+
+class AndroidPlatform final : public Platform {
+public:
+  ~AndroidPlatform() override {
+    stop_sound();
+    if (display_ != EGL_NO_DISPLAY) {
+      eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+      drop_surface();
+      if (context_ != EGL_NO_CONTEXT) eglDestroyContext(display_, context_);
+    }
+    if (auto *env = environment()) env->CallStaticVoidMethod(host, close_method);
+  }
+
+  bool open(const std::string &title, int width, int height, std::string &error) {
+    display_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    const EGLint common[] = {EGL_RENDERABLE_TYPE, 0x40, EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
+                             EGL_BLUE_SIZE, 8, EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 4, EGL_NONE};
+    const EGLint plain[] = {EGL_RENDERABLE_TYPE, 0x40, EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
+                            EGL_BLUE_SIZE, 8, EGL_NONE};
+    EGLint count = 0;
+    if (!eglInitialize(display_, nullptr, nullptr) ||
+        ((!eglChooseConfig(display_, common, &config_, 1, &count) || !count) &&
+         (!eglChooseConfig(display_, plain, &config_, 1, &count) || !count)) || !create_context()) {
+      error = "games need a graphics driver with OpenGL ES 3.0";
+      return false;
+    }
+    auto *env = environment();
+    jstring name = env ? env->NewStringUTF(title.c_str()) : nullptr;
+    if (!name) { if (env) env->ExceptionClear(); error = "the window cannot be created"; return false; }
+    { std::lock_guard<std::mutex> guard(lock); waiting.clear(); }
+    env->CallStaticVoidMethod(host, open_method, name, jboolean(width > height));
+    env->DeleteLocalRef(name);
+    // Usually a few milliseconds; a program started in the background goes on
+    // without a surface and gets one when the player opens it.
+    std::unique_lock<std::mutex> guard(lock);
+    changed.wait_for(guard, std::chrono::seconds(3), [] { return offered != nullptr; });
+    return true;
+  }
+
+  void poll(std::vector<Input> &events, bool wait) override {
+    {
+      std::unique_lock<std::mutex> guard(lock);
+      if (wait && waiting.empty()) changed.wait_for(guard, std::chrono::milliseconds(250));
+      events.insert(events.end(), waiting.begin(), waiting.end());
+      waiting.clear();
+    }
+    for (const auto &event : events) {
+      if (event.kind == Input::Kind::suspend) { hidden_ = true; if (stream_) AAudioStream_requestPause(stream_); }
+      if (event.kind == Input::Kind::resume) { hidden_ = false; if (stream_) AAudioStream_requestStart(stream_); }
+    }
+    // Headphones came or went: continue on the device of this moment.
+    if (broken_.exchange(false) && mixer_) { close_stream(); open_stream(); }
+  }
+
+  bool surface(int &width, int &height, bool &recreated) override {
+    ANativeWindow *window = nullptr;
+    {
+      std::lock_guard<std::mutex> guard(lock);
+      if (seen_ != offer) {
+        seen_ = offer; window = offered;
+        if (window) ANativeWindow_acquire(window);
+        fresh_ = true;
+      }
+    }
+    if (fresh_) {
+      fresh_ = false;
+      eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+      drop_surface();
+      window_ = window;
+      if (window_) surface_ = eglCreateWindowSurface(display_, config_, window_, nullptr);
+    }
+    if (surface_ == EGL_NO_SURFACE) return false;
+    if (lost_ || !eglMakeCurrent(display_, surface_, surface_, context_)) {
+      if (!lost_ && eglGetError() != EGL_CONTEXT_LOST) return false;
+      // The driver dropped everything, as some do in the background.
+      eglDestroyContext(display_, context_);
+      lost_ = false;
+      if (!create_context() || !eglMakeCurrent(display_, surface_, surface_, context_)) return false;
+      recreated = true;
+    }
+    EGLint wide = 0, high = 0;
+    eglQuerySurface(display_, surface_, EGL_WIDTH, &wide); eglQuerySurface(display_, surface_, EGL_HEIGHT, &high);
+    width = wide; height = high;
+    return true;
+  }
+  void present() override {
+    if (!eglSwapBuffers(display_, surface_)) lost_ = eglGetError() == EGL_CONTEXT_LOST;
+  }
+  void *function(const char *name) override {
+    if (auto *found = reinterpret_cast<void *>(eglGetProcAddress(name))) return found;
+    static void *library = dlopen("libGLESv3.so", RTLD_NOW);
+    return library ? dlsym(library, name) : nullptr;
+  }
+  bool embedded() const override { return true; }
+
+  bool start_sound(Mixer mixer, void *context) override { mixer_ = mixer; mix_context_ = context; return open_stream(); }
+  void stop_sound() override { mixer_ = nullptr; close_stream(); }
+
+private:
+  bool create_context() {
+    const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    context_ = eglCreateContext(display_, config_, EGL_NO_CONTEXT, version);
+    return context_ != EGL_NO_CONTEXT;
+  }
+  void drop_surface() {
+    if (surface_ != EGL_NO_SURFACE) eglDestroySurface(display_, surface_);
+    surface_ = EGL_NO_SURFACE;
+    if (window_) ANativeWindow_release(window_);
+    window_ = nullptr;
+  }
+  bool open_stream() {
+    AAudioStreamBuilder *builder = nullptr;
+    if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK) return false;
+    AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
+    AAudioStreamBuilder_setChannelCount(builder, 2);
+    AAudioStreamBuilder_setSampleRate(builder, 48000);
+    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
+    AAudioStreamBuilder_setDataCallback(builder, [](AAudioStream *, void *self, void *samples, int32_t frames) -> aaudio_data_callback_result_t {
+      auto *platform = static_cast<AndroidPlatform *>(self);
+      platform->active_mixer_(platform->mix_context_, static_cast<float *>(samples), std::size_t(frames));
+      return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }, this);
+    AAudioStreamBuilder_setErrorCallback(builder, [](AAudioStream *, void *self, aaudio_result_t) {
+      static_cast<AndroidPlatform *>(self)->broken_ = true;
+    }, this);
+    active_mixer_ = mixer_;
+    const bool opened = AAudioStreamBuilder_openStream(builder, &stream_) == AAUDIO_OK;
+    AAudioStreamBuilder_delete(builder);
+    if (!opened) { stream_ = nullptr; return false; }
+    // Two bursts: the least that survives an occasional late callback.
+    AAudioStream_setBufferSizeInFrames(stream_, AAudioStream_getFramesPerBurst(stream_) * 2);
+    return hidden_ || AAudioStream_requestStart(stream_) == AAUDIO_OK;
+  }
+  void close_stream() {
+    if (!stream_) return;
+    // Closing while the stop is under way is a race inside Android 10 and 11.
+    aaudio_stream_state_t state = AAUDIO_STREAM_STATE_STOPPING;
+    if (AAudioStream_requestStop(stream_) == AAUDIO_OK)
+      AAudioStream_waitForStateChange(stream_, AAUDIO_STREAM_STATE_STOPPING, &state, 200'000'000);
+    AAudioStream_close(stream_); // Returns once no callback can run.
+    stream_ = nullptr;
+  }
+
+  EGLDisplay display_ = EGL_NO_DISPLAY;
+  EGLConfig config_ = nullptr;
+  EGLContext context_ = EGL_NO_CONTEXT;
+  EGLSurface surface_ = EGL_NO_SURFACE;
+  ANativeWindow *window_ = nullptr;
+  std::uint64_t seen_ = 0;
+  bool fresh_ = false, lost_ = false, hidden_ = false;
+  AAudioStream *stream_ = nullptr;
+  Mixer mixer_ = nullptr, active_mixer_ = nullptr;
+  void *mix_context_ = nullptr;
+  std::atomic<bool> broken_{false};
+};
+} // namespace
+
+bool bind_android(JavaVM *vm, JNIEnv *env) {
+  machine = vm;
+  const jclass type = env->FindClass("software/exec/nilmobile/Game");
+  if (!type) return false;
+  host = static_cast<jclass>(env->NewGlobalRef(type));
+  open_method = env->GetStaticMethodID(host, "open", "(Ljava/lang/String;Z)V");
+  close_method = env->GetStaticMethodID(host, "close", "()V");
+  return open_method && close_method;
+}
+
+bool platform_available() { return host != nullptr; }
+std::unique_ptr<Platform> open_platform(const std::string &title, int width, int height, std::string &error) {
+  auto platform = std::make_unique<AndroidPlatform>();
+  if (!platform->open(title, width, height, error)) return nullptr;
+  return platform;
+}
+} // namespace ny::game
+
+using ny::game::Input;
+
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_surface(JNIEnv *env, jclass, jobject surface) {
+  std::lock_guard<std::mutex> guard(ny::game::lock);
+  // The program's thread may still hold the old surface. It is reference
+  // counted, so drawing on it until the next frame fails without harm.
+  if (ny::game::offered) ANativeWindow_release(ny::game::offered);
+  ny::game::offered = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
+  ++ny::game::offer;
+  ny::game::changed.notify_all();
+}
+
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_pointer(JNIEnv *, jclass, jint id, jfloat x, jfloat y, jboolean down) {
+  Input input;
+  input.kind = Input::Kind::pointer; input.id = id; input.x = x; input.y = y; input.down = down;
+  ny::game::push(std::move(input));
+}
+
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_key(JNIEnv *env, jclass, jstring name, jboolean down) {
+  Input input;
+  if (const char *text = env->GetStringUTFChars(name, nullptr)) { input.name = text; env->ReleaseStringUTFChars(name, text); }
+  input.down = down;
+  ny::game::push(std::move(input));
+}
+
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_signal(JNIEnv *, jclass, jint kind) {
+  const Input::Kind kinds[] = {Input::Kind::cancel, Input::Kind::close, Input::Kind::suspend, Input::Kind::resume};
+  if (kind < 0 || kind > 3) return;
+  Input input;
+  input.kind = kinds[kind];
+  ny::game::push(std::move(input));
+}

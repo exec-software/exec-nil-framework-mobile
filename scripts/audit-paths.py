@@ -24,10 +24,11 @@ Every tracked file must be a readable, regular UTF-8 text file without NUL
 bytes. Symlinks and other binary assets require an explicit policy before adding
 them; silently skipping a file would leave part of the public source unaudited.
 
-The one binary policy: a PNG in an example's own assets directory, at most
-64 KiB, holding only the chunks needed to draw it. Text, EXIF, timestamps and
-trailing bytes are refused, because that is where an image tool records names
-and places. What the picture shows still needs a person to look at it.
+The one binary policy covers an example's own assets directory: a PNG of at most
+64 KiB holding only the chunks needed to draw it, or a WAV of at most 512 KiB
+holding only a PCM format and its samples. Text, EXIF, timestamps, tags and
+trailing bytes are refused, because that is where a tool records names and
+places. What a picture shows or a sound says still needs a person to check.
 
 Everything else is reported with its file and line, and the line itself is
 never printed: if a finding is real, printing it puts the thing being
@@ -106,7 +107,14 @@ def is_reportable_email(candidate: str) -> bool:
     return not domain.endswith((".matrix", ".nilhtml", ".ny", ".nil"))
 
 
-EXAMPLE_ASSET = re.compile(r"examples/[\w-]+/assets/(?:[\w-]+/)*[\w-]+\.png")
+EXAMPLE_ASSET = re.compile(r"examples/[\w-]+/assets/(?:[\w-]+/)*[\w-]+\.(?:png|wav)")
+
+
+def is_plain_wave(raw: bytes) -> bool:
+    """Exactly the 44 byte header of a PCM file, then its samples."""
+    return (44 < len(raw) <= 512 * 1024 and raw[:4] == b"RIFF" and raw[8:22] == b"WAVEfmt \x10\0\0\0\x01\0"
+            and raw[36:40] == b"data" and int.from_bytes(raw[4:8], "little") == len(raw) - 8
+            and int.from_bytes(raw[40:44], "little") == len(raw) - 44)
 
 
 def is_plain_png(raw: bytes) -> bool:
@@ -150,7 +158,7 @@ def audit(root: Path, skip: set[str]) -> list[str]:
         except OSError:
             report(0, "unreadable-file")
             continue
-        if EXAMPLE_ASSET.fullmatch(relative) and is_plain_png(raw):
+        if EXAMPLE_ASSET.fullmatch(relative) and (is_plain_png if relative.endswith(".png") else is_plain_wave)(raw):
             continue
         if b"\0" in raw:
             report(0, "binary-file")

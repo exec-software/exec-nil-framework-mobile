@@ -17,6 +17,7 @@
 #include <vector>
 
 extern "C" int nil_mobile_main(int argc, char **argv);
+namespace ny::game { bool bind_android(JavaVM *vm, JNIEnv *env); }
 
 namespace {
 JavaVM *machine;
@@ -89,6 +90,9 @@ extern "C" void *__wrap_dlopen(const char *name, int mode) {
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
   machine = vm;
+  // Here, because only this thread is sure to find the application's classes.
+  JNIEnv *env = nullptr;
+  if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK || !ny::game::bind_android(vm, env)) return JNI_ERR;
   return JNI_VERSION_1_6;
 }
 

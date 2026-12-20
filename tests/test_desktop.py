@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check the Linux and Windows builds. Windows programs run under Wine.
 
-Three parts: the framework's recorded programs, its interface tests, and the
-packaged notes example started from an unrelated directory. Interface parts use
+Four parts: the framework's recorded programs, its interface tests, the packaged
+notes example started from an unrelated directory, and games. Parts with windows use
 a private display when Xvfb is installed; otherwise windows appear on yours.
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ BUILD = {"desktop": nilmobile.build_desktop, "windows": nilmobile.build_windows}
 # Features the framework's native backend does not implement on any platform.
 UNBUILDABLE = ("anything-functions", "checked-hex-nul-runtime", "core-behavior-runtime", "core-convert-runtime",
                "datetime-runtime", "diagnostics-runtime", "gc-array-growth", "gc-runtime", "markup-matrix",
-               "pointer-interior-gc", "text-runtime")
+               "pointer-interior-gc", "system-runtime", "text-runtime")
 # These need arguments, a database server or the strict analyzer.
 NEEDS_SETUP = ("array-bounds-strict", "database-postgresql-runtime", "native-system-arguments-runtime",
                "system-arguments-runtime")
@@ -93,21 +93,40 @@ def interface(tools, target):
     return failures
 
 
-def package(tools, target):
-    """The notes example ends at once with an error when it cannot find its picture."""
-    program = BUILD[target](nilmobile.Project(ROOT / "examples" / "notes", tools))
+def games(tools, target):
+    """The framework's game must print its recorded lines in the native build too."""
+    sys.path.insert(0, str(FRAMEWORK / "tests/tools"))
+    import game_display_contract as contract
+    with tempfile.TemporaryDirectory(prefix="nil-mobile-game-") as directory:
+        root = Path(directory)
+        for name in ("nil.project.nildata", "nil.mobile.nildata"):
+            shutil.copy(ROOT / "examples/hello-matrix" / name, root)
+        (root / "src").mkdir()
+        shutil.copy(FRAMEWORK / "tests/game/contract.matrix", root / "src/main.matrix")
+        program = BUILD[target](nilmobile.Project(root, tools))
+        (root / "picture.png").write_bytes(contract.png(4, 3))
+        code, output, error = execute(target, program, cwd=root)
+    passed = code == 0 and output.decode().replace("\r\n", "\n") == contract.EXPECTED
+    print(f"{'ok  ' if passed else 'FAIL'} {target} games: the framework's game"
+          + ("" if passed else f"\nexit {code} {output!r} {error[-600:]}"))
+    return (not passed) + package(tools, target, "lantern")
+
+
+def package(tools, target, example="notes"):
+    """These examples end at once with an error when they cannot find their files."""
+    program = BUILD[target](nilmobile.Project(ROOT / "examples" / example, tools))
     with tempfile.TemporaryDirectory(prefix="nil-mobile-elsewhere-") as elsewhere:
         os.environ["XDG_DATA_HOME"] = elsewhere  # Not the user's own notes.
         code, output, error = execute(target, program, cwd=elsewhere, timeout=10)
-        if target == "desktop" and not (Path(elsewhere) / "software.exec.nilmobile.notes").is_dir():
+        if target == "desktop" and not (Path(elsewhere) / f"software.exec.nilmobile.{example}").is_dir():
             code, error = "no data directory", error
     passed = code == "timeout"
-    print(f"{'ok  ' if passed else 'FAIL'} {target} notes: finds its assets from another directory"
+    print(f"{'ok  ' if passed else 'FAIL'} {target} {example}: finds its assets from another directory"
           + ("" if passed else f"\nexit {code} {output!r} {error[-600:]}"))
     return not passed
 
 
-PARTS = {"programs": programs, "interface": interface, "package": package}
+PARTS = {"programs": programs, "interface": interface, "package": package, "games": games}
 
 
 def main() -> int:

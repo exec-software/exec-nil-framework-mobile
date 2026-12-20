@@ -1,0 +1,10 @@
+nildata 1
+object
+  schema is "nil.mobile.v1"
+  identifier is "software.exec.nilmobile.lantern"
+  label is "Lantern"
+  icon is "assets/icon.png"
+  iconBackground is "#161E38"
+  versionCode is 1
+  versionName is "0.1.0"
+end object

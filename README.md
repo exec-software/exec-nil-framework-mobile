@@ -16,8 +16,9 @@ Programs that use the framework's `nil.std.ui` get each platform's native
 controls, menus and dialogs: `examples/gallery` shows all of them,
 `examples/notes` keeps its notes between runs, and `examples/counter` is the
 framework's desktop example with its source unchanged. Programs without windows show their printed
-output. **There is no graphics, touch drawing or audio API yet**, so games are
-not possible. See [platform support](docs/platform-support.md) for what has
+output. Games use `nil.std.game` for drawing, input and sound, and run from one
+source as well: `examples/lantern` is a small one. Gamepads and 3D are not
+supported yet. See [platform support](docs/platform-support.md) for what has
 been run and where.
 
 ## Build and run
@@ -33,7 +34,7 @@ scripts/update-sdk.sh     # build the pinned NIL release into sdk/
 ./nilmobile doctor        # show the tools and device that will be used
 ./nilmobile run examples/hello-matrix --target desktop
 ./nilmobile run examples/notes --target windows     # under Wine
-./nilmobile run examples/counter --target android
+./nilmobile run examples/lantern --target android
 ```
 
 The Android command needs a phone with USB debugging enabled, or an emulator.

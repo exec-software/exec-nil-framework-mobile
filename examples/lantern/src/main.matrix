@@ -1,0 +1,163 @@
+book lantern
+
+read everything from nil.std.core
+read nil.std.game
+read nil.std.io
+read nil.std.math
+read nil.std.system
+
+!!! Steer the lantern with a finger, the mouse or the arrow keys. Catch the
+!!! sparks, avoid the rocks. The same source runs on every platform.
+
+needed of type T receives outcome as Result of T, text returns T begin paragraph
+    consider outcome
+        when Result.Ok holding found then give found
+        when Result.Error holding failure then evaluate panic with ("Lantern: " plus failure)
+    end consider
+end paragraph
+
+Falling begin record
+    field x as override double
+    field y as override double
+    field speed as override double
+    field size as override double
+    field rock as boolean
+end record
+
+restart receives item as Falling, dice as random-generator, score as number returns nothing begin paragraph
+    set item.x to dice.range-f64 with min being 30.0, max being 930.0
+    set item.y to dice.range-f64 with min being -500.0, max being -30.0
+    set item.speed to (dice.range-f64 with min being 110.0, max being 200.0) plus 4.0 times (score becomes override double)
+    set item.rock to (dice.range-f64 with min being 0.0, max being 1.0) is less than 0.4
+    set item.size to 11.0
+    when item.rock then set item.size to dice.range-f64 with min being 16.0, max being 30.0 end when
+end paragraph
+
+!!! The best score is kept between runs where the system keeps this game's data.
+best-path returns text begin paragraph
+    consider get-environment-variable with "NIL_DATA_DIRECTORY"
+        when Option.Some holding directory then give combine with directory, "best.txt"
+        when Option.None then give "best.txt"
+    end consider
+end paragraph
+
+load-best returns number begin paragraph
+    when not (exists with (best-path with nothing)) then give 0 end when
+    consider read-text with (best-path with nothing)
+        when Result.Ok holding content then begin block
+            consider Convert.try-to-i64 with content
+                when Result.Ok holding saved then give saved
+                when Result.Error holding failure then give 0
+            end consider
+        end block
+        when Result.Error holding failure then give 0
+    end consider
+end paragraph
+
+!!! How much of a distance to cover this frame, however long the frame was.
+!!! Never more than all of it.
+share receives rate as override double, seconds as override double returns override double begin paragraph
+    when rate times seconds is greater than 1.0 then give 1.0 end when
+    give rate times seconds
+end paragraph
+
+main returns override integer begin paragraph
+    value game is needed of GameWindow with outcome being (open-game with "Lantern", 960, 540)
+    value lantern is needed of GamePicture with outcome being (load-picture with game, "assets/lantern.png")
+    value catch is needed of GameSound with outcome being (load-sound with game, "assets/catch.wav")
+    value crash is needed of GameSound with outcome being (load-sound with game, "assets/crash.wav")
+    value tune is needed of GameSound with outcome being (load-sound with game, "assets/tune.wav")
+    value music is play-music with tune, 0.35
+
+    value dice is random-generator.new with seed-value being 20261220
+    variable items as array of Falling is []
+    repeat while (the length of items) is less than 14
+        value item is build Falling with x being 0.0, y being 0.0, speed being 0.0, size being 0.0, rock being no
+        evaluate restart with item, dice, 0
+        append item to items
+    end repeat
+
+    variable best as number is load-best with nothing
+    variable score as number is 0
+    variable lives as number is 3
+    variable playing as boolean is no
+    variable x as override double is 480.0
+    variable shake as override double is 0.0
+
+    repeat while needed of boolean with outcome being (next-frame with game, 0x10162BFF)
+        value seconds is frame-seconds with game
+
+        when (not playing) and ((was-pointer-pressed with game) or (was-key-pressed with game, "space")) then
+            set playing to yes
+            set score to 0
+            set lives to 3
+            variable reset as number is 0
+            repeat while reset is less than (the length of items)
+                evaluate restart with (items at reset), dice, 0
+                set reset to reset plus 1
+            end repeat
+        end when
+
+        !!! The lantern glides to the pointer, or moves with the keys.
+        when is-pointer-down with game then set x to x plus ((pointer-x with game) minus x) times (share with 14.0, seconds) end when
+        when is-key-down with game, "left" then set x to x minus 620.0 times seconds end when
+        when is-key-down with game, "right" then set x to x plus 620.0 times seconds end when
+        when x is less than 40.0 then set x to 40.0 end when
+        when x is greater than 920.0 then set x to 920.0 end when
+
+        set shake to shake times (1.0 minus (share with 6.0, seconds))
+        evaluate set-camera with game, 480.0 plus shake times (sin with ((play-time with game) times 70.0)), 270.0, 1.0, 0.0
+
+        evaluate draw-rectangle with game, -40.0, 500.0, 1040.0, 60.0, (rgb with 24, 34, 60)
+        evaluate draw-circle with game, x, 450.0, 78.0, (rgba with 255, 190, 80, 28)
+        evaluate draw-circle with game, x, 450.0, 52.0, (rgba with 255, 190, 80, 44)
+        evaluate draw-picture-as with game, lantern, x, 450.0, 72.0, 72.0, 0.12 times (sin with ((play-time with game) times 3.0)), 0xFFFFFFFF
+
+        variable index as number is 0
+        repeat while playing and index is less than (the length of items)
+            value item is items at index
+            set item.y to item.y plus item.speed times seconds
+            value aside is item.x minus x
+            value along is item.y minus 450.0
+            value reach is item.size plus 28.0
+            when aside times aside plus along times along is less than reach times reach then
+                when item.rock then
+                    set lives to lives minus 1
+                    set shake to 14.0
+                    evaluate play-sound with crash, 0.8
+                end when
+                when not item.rock then
+                    set score to score plus 1
+                    evaluate play-sound with catch, 0.6
+                end when
+                evaluate restart with item, dice, score
+            end when
+            when item.y is greater than 580.0 then evaluate restart with item, dice, score end when
+            when item.rock then evaluate draw-circle with game, item.x, item.y, item.size, (rgb with 108, 116, 138) end when
+            when not item.rock then
+                evaluate draw-circle with game, item.x, item.y, item.size times 2.0, (rgba with 255, 225, 120, 60)
+                evaluate draw-circle with game, item.x, item.y, item.size, (rgb with 255, 233, 150)
+            end when
+            set index to index plus 1
+        end repeat
+
+        when playing and lives is less than 1 then
+            set playing to no
+            when score is greater than best then
+                set best to score
+                evaluate write-text with (best-path with nothing), formatted "{best}"
+            end when
+        end when
+
+        evaluate draw-text with game, formatted "Sparks {score}", 24.0, 18.0, 34.0, 0xFFFFFFFF
+        evaluate draw-text-right with game, formatted "Lives {lives}   Best {best}", 936.0, 18.0, 34.0, 0xFFFFFFFF
+        when not playing then
+            evaluate draw-text-centered with game, "Lantern", 480.0, 130.0, 92.0, (rgb with 255, 214, 120)
+            evaluate draw-text-centered with game, "Touch, click or press space to play", 480.0, 250.0, 34.0, 0xFFFFFFFF
+        end when
+        evaluate needed of boolean with outcome being (show-frame with game)
+    end repeat
+    evaluate stop-voice with music
+    evaluate needed of boolean with outcome being (close-game with game)
+    give 0
+end paragraph

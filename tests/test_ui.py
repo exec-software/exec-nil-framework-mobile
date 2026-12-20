@@ -11,6 +11,8 @@ import importlib.util
 import json
 import re
 import shutil
+import subprocess
+import struct
 import sys
 import tempfile
 import time
@@ -71,6 +73,31 @@ class Device:
     def tap(self, node):
         left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
         self.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+
+
+class Canvas:
+    """What is on the screen, read at positions of Lantern's 960 by 540 canvas."""
+
+    def __init__(self, device):
+        raw = subprocess.run([*map(str, device.adb), "exec-out", "screencap"], capture_output=True, check=True).stdout
+        self.width, self.height = struct.unpack_from("<II", raw)
+        self.pixels = raw[len(raw) - self.width * self.height * 4:]
+        self.scale = self.height / 540
+
+    def place(self, x, y):
+        return round(self.width / 2 + (x - 480) * self.scale), round(y * self.scale)
+
+    def color(self, x, y):
+        across, down = self.place(x, y)
+        at = (down * self.width + across) * 4
+        return tuple(self.pixels[at:at + 3])
+
+    def near(self, x, y, wanted):
+        return all(abs(one - two) <= 6 for one, two in zip(self.color(x, y), wanted))
+
+    def title(self):
+        """The large name which is shown between games."""
+        return sum(self.near(x, 190, (255, 214, 120)) for x in range(360, 600)) > 5
 
 
 def wait(condition, seconds=15):
@@ -329,7 +356,54 @@ def gallery_files(device, identifier, check, press, shows):
     device.shell("rm -f /sdcard/Download/status*.txt")
 
 
-PARTS = {"suite": framework_suite, "counter": counter, "notes": notes, "gallery": gallery, "dialogs": dialogs, "files": files}
+def lantern(tools, device, abis):
+    """The game example: drawing, touch, leaving and returning, and Back."""
+    identifier, failures = "software.exec.nilmobile.lantern", 0
+    floor, night = (24, 34, 60), (16, 22, 43)
+
+    def check(name, condition):
+        nonlocal failures
+        passed = bool(wait(condition))
+        failures += not passed
+        print(("ok   " if passed else "FAIL ") + "lantern: " + name)
+
+    def drag(start, end):
+        canvas = Canvas(device)
+        (x1, y1), (x2, y2) = canvas.place(start, 250), canvas.place(end, 250)
+        device.shell(f"input swipe {x1} {y1} {x2} {y2} 1200")
+
+    def glows_at(x):
+        return lambda: not Canvas(device).near(x, 388, night) and Canvas(device).near(960 - x, 388, night)
+
+    device.install(nilmobile.build_android(nilmobile.Project(ROOT / "examples/lantern", tools), abis, False))
+    device.start(identifier)
+    time.sleep(2)
+    # Android explains full screen once per device, over the game.
+    device.shell("uiautomator dump /sdcard/nil-mobile-ui.xml >/dev/null 2>&1; true")
+    hint = re.search(r'text="Got it"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', device.shell("cat /sdcard/nil-mobile-ui.xml; rm -f /sdcard/nil-mobile-ui.xml"))
+    if hint:
+        left, top, right, bottom = map(int, hint.groups())
+        device.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}; sleep 1")
+    check("opens sideways", lambda: Canvas(device).width > Canvas(device).height)
+    check("draws its canvas in the middle", lambda: Canvas(device).near(8, 525, floor) and Canvas(device).near(952, 525, floor))
+    check("draws text", lambda: Canvas(device).title())
+    drag(480, 200)
+    check("a touch starts it", lambda: not Canvas(device).title())
+    check("the lantern follows a finger", glows_at(200))
+    before = device.shell(f"pidof {identifier}")
+    device.shell("input keyevent KEYCODE_HOME; sleep 2")
+    device.shell(f"am start -W -n {identifier}/{ACTIVITY}")
+    check("it continues after leaving the screen", lambda: glows_at(200)() and not Canvas(device).title())
+    check("in the same process", lambda: device.shell(f"pidof {identifier}") == before)
+    device.shell("input keyevent KEYCODE_BACK")
+    check("Back ends it", lambda: not device.running(identifier))
+    log = device.shell("logcat -d -t 400 -s nilapp AndroidRuntime:E")
+    check("without an error", lambda: "[exited with 0]" in log and "FATAL" not in log)
+    return failures
+
+
+PARTS = {"suite": framework_suite, "counter": counter, "notes": notes, "gallery": gallery, "dialogs": dialogs, "files": files,
+         "lantern": lantern}
 
 
 def main() -> int:

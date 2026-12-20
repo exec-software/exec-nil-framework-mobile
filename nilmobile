@@ -276,6 +276,12 @@ def mobile_config(project: Project) -> dict:
     return project.tools.read(path) if path.is_file() else {}
 
 
+def opens_window(nil: Path) -> bool:
+    """Whether the program has windows, of controls or of a game."""
+    content = nil.read_bytes()
+    return b"ui.v1.window" in content or b"game.v1.open" in content
+
+
 def data_options(project: Project, nil: Path) -> tuple:
     """Names the data directory for programs that ask for one, and only those."""
     if b"NIL_DATA_DIRECTORY" not in nil.read_bytes():
@@ -309,7 +315,7 @@ def build_desktop(project: Project, options: tuple = ()) -> Path:
     run(tools.nil / "nilassembler", "-o", program, nil, capture=True)
     run("c++", "-std=c++17", "-O2", *data_options(project, nil), "-c", ROOT / "platform/desktop/launch.cpp", "-o", launch)
     run(tools.nil / "nillinker", "--runtime", tools.nil, "-o", output, program, launch, capture=True)
-    if b"ui.v1.window" in nil.read_bytes():
+    if opens_window(nil):
         package_linux(project, package, work / f"{project.name}-linux-{platform.machine()}.tar.gz")
     return output
 
@@ -358,7 +364,7 @@ def build_windows(project: Project, options: tuple = ()) -> Path:
     run(MINGW + "windres", "-c", "65001", "-I", work, "-i", script, "-o", resources)
     # A console program opens a console when started from the desktop, as it
     # should. One with windows must not.
-    windowed = ("-mwindows", "-DNIL_WINDOWED") if b"ui.v1.window" in nil.read_bytes() else ()
+    windowed = ("-mwindows", "-DNIL_WINDOWED") if opens_window(nil) else ()
     output = package / f"{project.name}.exe"
     run(tools.mingw, "-std=c++17", "-O2", "-D_WIN32_WINNT=0x0A00", "-static", "-s", "-Wall", "-Wextra",
         *windowed, *data_options(project, nil), ROOT / "platform/desktop/launch.cpp", program, resources, tools.windows_runtime,
@@ -433,7 +439,7 @@ def build_library(tools: Toolchain, nil: Path, work: Path, abi: str) -> Path:
         # Before libnil.a, so the archive's desktop provider is never pulled in.
         *sorted((HOST / "native").glob("*.cpp")), program, tools.runtime / abi / "libnil.a",
         "-Wl,--exclude-libs,ALL", "-Wl,--no-undefined", "-Wl,--wrap=exit", "-Wl,--wrap=dlopen",
-        "-Wl,--gc-sections", "-Wl,-z,max-page-size=16384", "-llog", "-ldl", "-s", "-o", library)
+        "-Wl,--gc-sections", "-Wl,-z,max-page-size=16384", "-llog", "-ldl", "-landroid", "-lEGL", "-laaudio", "-s", "-o", library)
     return library
 
 

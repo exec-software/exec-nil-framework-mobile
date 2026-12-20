@@ -27,9 +27,9 @@ Screen readers, right-to-left layout, tablets and Android versions other than
 
 ## Linux and Windows
 
-`tests/test_desktop.py` passes for both. It builds 190 programs from the
-framework's tests whose output is recorded. On each platform 170 print exactly
-that output, 14 use features the framework's native backend does not implement
+`tests/test_desktop.py` passes for both. It builds 191 programs from the
+framework's tests whose output is recorded. On each platform 173 print exactly
+that output, 12 use features the framework's native backend does not implement
 anywhere, and 6 need other inputs to compile. Four more need arguments, a
 database server or the strict analyzer, and are left out. The test also runs the
 framework's interface tests and starts the notes example from an unrelated
@@ -38,6 +38,18 @@ directory.
 The notes and gallery examples were also driven with real key presses and clicks
 on both. Screen readers,
 high-density screens and Windows on ARM have not been tested.
+
+## Games
+
+`tests/test_desktop.py` runs the framework's game contract as a native program
+on Linux and under Wine, where it prints the same lines as in the virtual
+machine, and starts the Lantern example from an unrelated directory.
+`tests/test_ui.py` plays Lantern on the Android emulator and reads the screen:
+orientation, canvas, text, dragging, leaving and returning, and Back. Lantern
+was also played with a mouse and keys on both desktops. Drawing was done in
+software each time, and sound on Android was not listened to. Games have **not
+yet been run on a physical phone**, a graphics card's own driver, or Windows
+itself.
 
 ## Framework programs on Android
 
@@ -61,7 +73,12 @@ full test suite.
 
 ## Known gaps
 
-- No graphics, raw touch, audio, sensors or permissions.
+- No sensors or permissions.
+- Games have no gamepads, 3D, custom shaders or streamed music, and cannot show
+  controls or an on-screen keyboard. Canvases are scaled to fit, with black
+  margins; they cannot extend into them.
+- Packages do not yet include the license texts of the components built into
+  games: stb and Noto Sans.
 - Interface controls are those of `nil.std.ui`: labels, buttons, single-line
   and password entries, text areas, checkboxes, radio buttons, drop-downs,
   lists, sliders, progress bars, separators, images, rows, columns, grids and

@@ -156,7 +156,7 @@ if [ "$android" = 1 ]; then
     install -m 644 "$build/$abi/libsqlite3.so" "$staging/mobile/android/$abi/libsqlite3.so"
   done
   # Private headers the Android nil.std.ui provider implements.
-  for header in ui_runtime.hpp ui_runtime_shared.hpp ui_image.hpp ui_layout.hpp ui_controls.hpp; do
+  for header in ui_runtime.hpp ui_runtime_shared.hpp ui_image.hpp ui_layout.hpp ui_controls.hpp game_platform.hpp; do
     install -D -m 644 "$source_dir/nilcompiler/src/$header" "$staging/mobile/include/$header"
   done
   printf '%s\n' "$api" > "$staging/mobile/android/min-api.txt"
