@@ -34,7 +34,7 @@ class Device:
         return nilmobile.run(*self.adb, "shell", command, capture=True)
 
     def install(self, package):
-        nilmobile.run(*self.adb, "install", "-r", package, capture=True)
+        nilmobile.run(*self.adb, "install", "--user", "current", "-r", package, capture=True)
 
     def log(self, since):
         text = nilmobile.run(*self.adb, "logcat", "-d", "-v", "raw", "-T", since, "-s", "nilapp",
@@ -62,6 +62,11 @@ class Device:
     def screen(self, identifier):
         """Maps each control's text to its attributes."""
         return {node.get("text"): node for node in self.nodes(identifier) if node.get("text")}
+
+    def hide_keyboard(self):
+        """Back closes an on-screen keyboard, but the window if there is none."""
+        if "mInputShown=true" in self.shell("dumpsys input_method"):
+            self.shell("input keyevent KEYCODE_BACK; sleep 0.5")
 
     def tap(self, node):
         left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
@@ -189,23 +194,21 @@ def notes_checks(tools, device, abis, project):
 
     device.start(identifier)
     check("the packaged picture is shown", lambda: described("A notebook"))
+    device.hide_keyboard()
     check("an empty draft cannot be saved", lambda: device.screen(identifier)["Save note"].get("enabled") == "false")
     # A screen dump takes seconds, and these controls do not move.
     draft, save = editor(), device.screen(identifier)["Save note"]
-    for number in range(1, 8):
+    for number in range(1, 11):  # Enough to scroll on a tall phone.
         device.tap(draft)
         device.shell(f"input text milk{number}; sleep 0.3; input keyevent KEYCODE_ENTER; sleep 0.3; input text bread")
-        time.sleep(0.5)
+        time.sleep(0.3)
+        device.hide_keyboard()
         device.tap(save)
         time.sleep(0.5)
-    check("the newest note is shown with both lines", lambda: "milk7\nbread" in device.screen(identifier))
+    check("the newest note is shown with both lines", lambda: "milk10\nbread" in device.screen(identifier))
     check("saving empties the editor", lambda: editor().get("text") == "")
     check("older notes have scrolled away", lambda: "Note 1" not in device.screen(identifier))
-    device.shell("input keyevent KEYCODE_BACK")  # Closes the keyboard, if one opened.
-    time.sleep(1)
-    if not device.running(identifier):
-        print("note notes: no on-screen keyboard; the drag check was skipped")
-        return failures
+    device.hide_keyboard()
     area = next(node for node in device.nodes(identifier)
                 if node.get("class") == "android.widget.ScrollView" and node.get("scrollable") == "true")
     left, top, right, bottom = map(int, re.findall(r"\d+", area.get("bounds")))
@@ -222,10 +225,8 @@ def notes_checks(tools, device, abis, project):
     device.shell(f"am start -W -n {identifier}/{ACTIVITY}")
     check("the draft returns after that", lambda: editor().get("text") == "unfinished")
     check("so do the notes", lambda: "Note 1" in device.screen(identifier))
-    device.shell("input keyevent KEYCODE_BACK")
-    time.sleep(1)
-    if device.running(identifier):
-        device.tap(device.screen(identifier)["Close"])
+    device.hide_keyboard()
+    device.tap(device.screen(identifier)["Close"])
     check("its Close button ends it", lambda: not device.running(identifier))
     return failures
 

@@ -7,7 +7,7 @@ A platform is listed as working only where it was run, with what was run.
 | Linux x86_64 | Console, interface and database programs run natively; checks below pass | Ubuntu, 2026-12-20 |
 | Windows x86_64 | Same checks and results, **under Wine** | Cross-compiled on Linux, 2026-12-20. Not yet run on Windows |
 | Android x86_64 | Console examples equal desktop output; interface checks below pass | Android 16 emulator, 2026-12-20 |
-| Android arm64-v8a | Same results, **under the emulator's ARM translation** | Android 16 x86_64 emulator, 2026-12-20. Not yet run on a physical phone |
+| Android arm64-v8a | Same results on a physical phone | Samsung phone with Android 17, 2026-12-20. Also the Android 16 emulator's ARM translation |
 | iOS | Not supported | The compiler emits arm64 device and simulator objects; nothing has been linked or run |
 | macOS | On hold | The NIL Framework supports it as a development host |
 
@@ -21,8 +21,9 @@ typing, the back gesture, keyboard shortcuts, menus, dialogs and the system's
 file picker. It also has Android end the notes example in the background, and
 checks that its draft and notes return. Rotation, activity destruction and return, dark
 appearance and the on-screen keyboard were checked by hand on the emulator.
+All parts also pass on the physical phone.
 Screen readers, right-to-left layout, tablets and Android versions other than
-16 have not been tested.
+16 and 17 have not been tested.
 
 ## Linux and Windows
 

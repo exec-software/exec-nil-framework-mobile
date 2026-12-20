@@ -514,7 +514,7 @@ def pick_device(tools: Toolchain, wanted: str | None) -> str:
 def run_android(project: Project, package: Path, device: str) -> None:
     identifier = project.tools.read(project.root / "nil.mobile.nildata")["identifier"]
     adb = (project.tools.adb, "-s", device)
-    run(*adb, "install", "-r", package, capture=True)
+    run(*adb, "install", "--user", "current", "-r", package, capture=True)
     run(*adb, "shell", "am", "force-stop", identifier, capture=True)
     run(*adb, "shell", "am", "start", "-W", "-n",
         f"{identifier}/software.exec.nilmobile.HostActivity", capture=True)
