@@ -102,6 +102,10 @@ if [ "$android" = 1 ]; then
   for abi in "${abis[@]}"; do
     install -D -m 644 "$build/$abi/lib/libnil.a" "$staging/mobile/android/$abi/libnil.a"
   done
+  # Private headers the Android nil.std.ui provider implements.
+  for header in ui_runtime.hpp ui_runtime_shared.hpp ui_layout.hpp; do
+    install -D -m 644 "$source_dir/nilcompiler/src/$header" "$staging/mobile/include/$header"
+  done
   printf '%s\n' "$api" > "$staging/mobile/android/min-api.txt"
 fi
 "$staging/nilcompiler" --version

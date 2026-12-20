@@ -12,8 +12,9 @@ python3 -B tests/test_audit_paths.py
 python3 -B scripts/audit-paths.py --root .
 ```
 
-`tests/test_device.py --device SERIAL` builds, installs and runs the examples
-on a device or emulator and compares their output with the desktop build. Say
+`tests/test_device.py --device SERIAL` builds, installs and runs the console examples
+on a device or emulator and compares their output with the desktop build.
+`tests/test_ui.py --device SERIAL` checks interface controls the same way. Say
 which device, Android version and ABI you used. An emulator pass, or an ARM
 build translated on an x86 emulator, is not evidence about a physical phone.
 

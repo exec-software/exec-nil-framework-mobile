@@ -4,13 +4,22 @@ A platform is listed as working only where it was run, with what was run.
 
 | Platform | State | Evidence |
 | --- | --- | --- |
-| Linux x86_64 | Both examples run natively | Ubuntu, 2026-12-19 |
-| Android x86_64 | Both examples run from an installed APK; output equals desktop | Android 16 emulator, 2026-12-19 |
-| Android arm64-v8a | Same result, **under the emulator's ARM translation** | Android 16 x86_64 emulator, 2026-12-19. Not yet run on a physical phone |
+| Linux x86_64 | Console examples run natively. The counter has not been exercised here | Ubuntu, 2026-12-19 |
+| Android x86_64 | Console examples equal desktop output; interface checks below pass | Android 16 emulator, 2026-12-20 |
+| Android arm64-v8a | Same results, **under the emulator's ARM translation** | Android 16 x86_64 emulator, 2026-12-20. Not yet run on a physical phone |
 | iOS | Not supported | The compiler emits arm64 device and simulator objects; nothing has been linked or run |
 | Windows, macOS | Not tested here | The NIL Framework supports both as development hosts |
 
 The minimum Android version is 10 (API 29).
+
+## Interface
+
+`tests/test_ui.py` passes on both ABIs. It runs the framework's three desktop
+interface tests, then drives the counter example with touch, typing, the back
+gesture and its Close button. Rotation, activity destruction and return, dark
+appearance and the on-screen keyboard were checked by hand on the emulator.
+Screen readers, right-to-left layout, tablets and Android versions other than
+16 have not been tested.
 
 ## Framework programs on Android
 
@@ -34,11 +43,15 @@ full test suite.
 
 ## Known gaps
 
-- No graphical interface, touch, graphics, audio, sensors or permissions.
+- No graphics, raw touch, audio, sensors or permissions.
+- Interface controls are those of `nil.std.ui`: labels, buttons, single-line
+  entries, checkboxes, rows, columns and grids. No lists, images or menus.
+- Programs poll for events, and keep polling in the background until Android
+  suspends them.
 - NIL 1.0.0 supports sockets and secure random bytes only in its virtual
   machine, so native Android applications do not have them yet.
 - A program runs once per process. Android may end a process in the background;
   there is no lifecycle notification or saved state yet.
-- If the runtime aborts on an unrecoverable error, its last message may not
-  reach the console view before the process ends.
+- When a program with windows ends on a runtime error, its message is only in
+  the log (`adb logcat -s nilapp`). Programs without windows also show it.
 - Release APKs are unsigned, and App Bundles are not produced.

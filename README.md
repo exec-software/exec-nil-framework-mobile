@@ -11,10 +11,12 @@ once and run it on the desktop and on Android. iOS is planned as experimental.
 ## Status
 
 Pre-alpha. One project builds to a native Linux executable and to an Android
-APK holding native code for `arm64-v8a` and `x86_64`. On Android the program's
-printed output appears in a console view. **There is no graphical interface,
-touch input, graphics or audio API on Android yet.** See
-[platform support](docs/platform-support.md) for what has been run and where.
+APK holding native code for `arm64-v8a` and `x86_64`. Programs that use the
+framework's `nil.std.ui` get native Android controls: `examples/counter` is the
+framework's desktop example with its source unchanged. Programs without windows
+show their printed output. **There is no graphics, touch drawing or audio API
+yet**, so games are not possible. See [platform support](docs/platform-support.md)
+for what has been run and where.
 
 ## Build and run
 
@@ -27,7 +29,7 @@ with a platform, build-tools and an NDK. `ANDROID_HOME` defaults to
 scripts/update-sdk.sh     # build the pinned NIL release into sdk/
 ./nilmobile doctor        # show the tools and device that will be used
 ./nilmobile run examples/hello-matrix --target desktop
-./nilmobile run examples/hello-matrix --target android
+./nilmobile run examples/counter --target android
 ```
 
 The Android command needs a phone with USB debugging enabled, or an emulator.

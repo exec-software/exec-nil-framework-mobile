@@ -139,7 +139,8 @@ def android_manifest(project: Project, tools: Toolchain, debuggable: bool) -> st
       android:debuggable="{str(debuggable).lower()}" android:extractNativeLibs="false"
       android:theme="@android:style/Theme.DeviceDefault.DayNight">
     <activity android:name="software.exec.nilmobile.HostActivity" android:exported="true"
-        android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
+        android:windowSoftInputMode="adjustResize"
+        android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>
@@ -161,8 +162,10 @@ def build_library(tools: Toolchain, nil: Path, work: Path, abi: str) -> Path:
     # Android devices and harmless on older ones.
     run(tools.llvm / "clang++", f"--target={triple}", "-std=c++17", "-O2", "-fPIC", "-shared",
         "-fvisibility=hidden", "-Wall", "-Wextra", "-static-libstdc++",
-        HOST / "native" / "host.cpp", program, tools.runtime / abi / "libnil.a",
-        "-Wl,--exclude-libs,ALL", "-Wl,--no-undefined", "-Wl,--gc-sections",
+        "-I", tools.nil / "mobile" / "include",
+        # Before libnil.a, so the archive's desktop provider is never pulled in.
+        *sorted((HOST / "native").glob("*.cpp")), program, tools.runtime / abi / "libnil.a",
+        "-Wl,--exclude-libs,ALL", "-Wl,--no-undefined", "-Wl,--wrap=exit", "-Wl,--gc-sections",
         "-Wl,-z,max-page-size=16384", "-llog", "-ldl", "-s", "-o", library)
     return library
 
@@ -180,7 +183,7 @@ def build_dex(tools: Toolchain, work: Path) -> Path:
     return dex / "classes.dex"
 
 
-def build_android(project: Project, abis: list[str], release: bool) -> Path:
+def build_android(project: Project, abis: list[str], release: bool, options: tuple = ()) -> Path:
     tools = project.tools
     tools.android()
     work = project.build / "android"
@@ -188,7 +191,7 @@ def build_android(project: Project, abis: list[str], release: bool) -> Path:
     manifest = work / "AndroidManifest.xml"
     manifest.write_text(android_manifest(project, tools, not release), encoding="utf-8")
     nil = work / f"{project.name}.nil"
-    project.compile("--no-bundle", output=nil)
+    project.compile("--no-bundle", *options, output=nil)
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
         dex = pool.submit(build_dex, tools, work)
@@ -240,7 +243,7 @@ def run_android(project: Project, package: Path, device: str) -> None:
     run(*adb, "shell", "am", "force-stop", identifier, capture=True)
     run(*adb, "shell", "am", "start", "-W", "-n",
         f"{identifier}/software.exec.nilmobile.HostActivity", capture=True)
-    print(f"{project.name} is running on {device}; its output is also in: adb logcat -s nil")
+    print(f"{project.name} is running on {device}; its output is also in: adb logcat -s nilapp")
 
 
 def doctor() -> None:

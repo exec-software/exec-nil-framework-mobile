@@ -40,20 +40,34 @@ Gradle would add a daemon, a plugin version to track and a network dependency
 without doing work we need. Publishing to Google Play needs an App Bundle;
 that step, or an exported Gradle project, is future work.
 
-## Open decision: the interface layer
+## Interface controls
 
-Two models are possible, and they serve different programs.
+`platform/android/native/ui_provider.cpp` implements the framework's private
+`ui.v1` contract, as its GTK, Win32 and AppKit providers do. It is linked ahead
+of `libnil.a` and defines every symbol of the archive's own provider, so the
+linker never loads that one. No framework change is needed. If the contract
+grows, the link fails with a duplicate or missing symbol instead of mixing two
+providers.
 
-- **Platform controls.** Implement an Android provider for the framework's
-  existing `nil.std.ui`, which already has GTK, Win32 and AppKit providers.
-  Existing desktop programs would gain Android, with each platform's own look,
-  text input and accessibility.
-- **A drawn surface.** Provide a window, a GPU surface, touch and frame timing,
-  and draw everything ourselves. Games need this. Applications would look the
-  same everywhere, but text input and accessibility become our work.
+- **Threads.** The program keeps its own thread. Each widget operation runs on
+  Android's main thread while the program waits. Events queue until the program
+  polls. The main thread never waits for the program.
+- **Windows.** A window fills the screen; its requested size is ignored. The
+  most recently shown window is on top. The back gesture sends
+  `CloseRequested`, and the program decides what to do.
+- **Layout.** Rows, columns and grids use the framework's shared algorithm.
+  Two things differ from the desktop: content wider than the screen shrinks,
+  widest part first, so that text wraps; and tall content scrolls. Sizes are
+  density-independent units. Widgets nest at most 64 deep.
+- **Lifetime.** Views belong to the process, not the activity, so rotation and
+  activity recreation keep the program's state. Light or dark appearance is
+  therefore chosen at launch and kept until the program ends.
 
-The proposal is both, in that order, as separate modules: controls for
-applications, a surface for games, and no attempt to build one from the other.
+## Games
+
+Games will get a separate module: a GPU surface, touch, frame timing and audio.
+It can share this layer's windows, lifecycle and event queue, but controls will
+not be built from it, because text input and accessibility come with Android's.
 
 ## iOS
 
