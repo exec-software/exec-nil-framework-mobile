@@ -35,8 +35,9 @@ database server or the strict analyzer, and are left out. The test also runs the
 framework's interface tests and starts the notes example from an unrelated
 directory.
 
-The notes and gallery examples were also driven with real key presses and clicks
-on both. Screen readers,
+The framework's interface tests also pass on a real KDE Plasma Wayland desktop,
+where GTK draws natively instead of through X11. The notes and gallery examples
+were also driven with real key presses and clicks on both. Screen readers,
 high-density screens and Windows on ARM have not been tested.
 
 ## Games
@@ -49,8 +50,11 @@ and reads the screen: orientation, canvas, text, dragging, leaving and
 returning, and Back. On the phone, 126 frames of its title screen were 8.3 ms
 apart, the display's 120 Hz, and no sound dropouts were counted. Lantern was
 also played with a mouse and keys on both desktops, with drawing in software.
-Games have not yet been run on a desktop graphics card's own driver or on
-Windows itself, and nobody has reported on the sound by ear.
+On a KDE Plasma Wayland desktop with an AMD Radeon, games drew through the
+card's own driver (radeonsi, by XWayland), the framework's 93 exact-color game
+checks passed, and frames followed the display's 60 Hz; sound reaches PipeWire
+through ALSA. Games have not been run on Windows itself, and nobody has
+reported on the sound by ear.
 
 ## Framework programs on Android
 
