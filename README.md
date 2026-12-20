@@ -12,11 +12,11 @@ once and run it on the desktop and on Android. iOS is planned as experimental.
 
 Pre-alpha. One project builds to a native Linux executable and to an Android
 APK holding native code for `arm64-v8a` and `x86_64`. Programs that use the
-framework's `nil.std.ui` get native Android controls: `examples/counter` is the
-framework's desktop example with its source unchanged. Programs without windows
-show their printed output. **There is no graphics, touch drawing or audio API
-yet**, so games are not possible. See [platform support](docs/platform-support.md)
-for what has been run and where.
+framework's `nil.std.ui` get native Android controls: `examples/counter` and
+`examples/notes` are the framework's desktop examples with their source
+unchanged. Programs without windows show their printed output. **There is no
+graphics, touch drawing or audio API yet**, so games are not possible. See
+[platform support](docs/platform-support.md) for what has been run and where.
 
 ## Build and run
 

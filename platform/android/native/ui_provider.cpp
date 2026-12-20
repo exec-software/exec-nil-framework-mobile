@@ -10,6 +10,7 @@
 // thread and wait in an Inbox; no application code runs on the main thread.
 #include "ui_provider.hpp"
 
+#include "ui_image.hpp"
 #include "ui_layout.hpp"
 #include "ui_runtime.hpp"
 #include "ui_runtime_shared.hpp"
@@ -28,14 +29,15 @@ constexpr int max_depth = 64;
 JavaVM *machine = nullptr;
 jclass bridge = nullptr;
 struct Methods {
-  jmethodID window, widget, place, text, read_text, number, read, activate, remove;
+  jmethodID window, widget, place, size, image, text, read_text, number, read, activate, remove;
 } methods;
 
 // Codes shared with Ui.java.
 const std::map<std::string, jint> property_codes = {
     {"visible", 0}, {"sensitive", 1}, {"hexpand", 2}, {"vexpand", 3}, {"checked", 4},
     {"spacing", 5}, {"margin_start", 6}, {"margin_end", 7}, {"margin_top", 8},
-    {"margin_bottom", 9}, {"focus", 10}, {"width", 11}, {"height", 12}};
+    {"margin_bottom", 9}, {"focus", 10}, {"width", 11}, {"height", 12},
+    {"scroll_y", 13}, {"scroll_max", 14}};
 jint code(const std::string &property) { return property_codes.at(property); }
 
 struct Inbox {
@@ -44,7 +46,7 @@ struct Inbox {
   std::size_t bytes = 0;
   std::set<std::int64_t> failed; // Windows that lost an event.
 };
-struct Route { std::shared_ptr<Inbox> inbox; std::int64_t window; };
+struct Route { std::shared_ptr<Inbox> inbox; std::int64_t window; bool lines; };
 std::mutex routes_mutex;
 std::map<std::int64_t, Route> &routes() { static auto *value = new std::map<std::int64_t, Route>; return *value; }
 
@@ -113,6 +115,14 @@ void JNICALL receive(JNIEnv *env, jclass, jlong handle, jint kind, jboolean chec
                             reinterpret_cast<jbyte *>(&event.text[0]));
   }
   std::lock_guard<std::mutex> lock(route.inbox->mutex);
+  if (route.lines) {
+    event.text = normalize_lines(event.text);
+    // Only the last of an unread run of changes, as on the desktop providers.
+    auto &events = route.inbox->events;
+    if (!events.empty() && events.back().kind == 2 && events.back().target == handle) {
+      route.inbox->bytes -= events.back().text.size(); events.pop_back();
+    }
+  }
   if (route.inbox->events.size() >= max_events || !valid_text(event.text) ||
       event.text.size() > max_event_text_bytes - route.inbox->bytes) {
     route.inbox->failed.insert(route.window);
@@ -190,6 +200,8 @@ bool bind_android(JavaVM *vm, JNIEnv *env, jclass type) {
   methods.window = find("window", "(J[B)J");
   methods.widget = find("widget", "(JIJ[BZI)J");
   methods.place = find("place", "(JIIII)J");
+  methods.size = find("size", "(JII)J");
+  methods.image = find("image", "(J[BII)J");
   methods.text = find("text", "(J[B)J");
   methods.read_text = find("readText", "(J)[B");
   methods.number = find("number", "(JII)J");
@@ -210,12 +222,14 @@ struct Context::Impl {
     std::map<std::string, std::int64_t> properties;
     Placement placement;
     int depth = 0;
+    std::int64_t image_width = 0, image_height = 0;
   };
   std::thread::id owner = std::this_thread::get_id();
   std::map<std::int64_t, Node> nodes;
   std::shared_ptr<Inbox> inbox = std::make_shared<Inbox>();
   std::map<std::int64_t, Event> snapshots;
   std::size_t snapshot_bytes = 0, text_bytes = 0;
+  std::int64_t image_pixels = 0;
 
   Result check() const {
     if (owner != std::this_thread::get_id()) return failure("context must be used on its creation thread");
@@ -234,12 +248,25 @@ struct Context::Impl {
     for (; node; node = find(node->parent)) if (!property(*node, name)) return false;
     return true;
   }
+  // The size the widget asks its container for, with the desktop defaults.
+  static Result request_size(std::int64_t handle, const Node &node) {
+    auto width = property(node, "request_width"), height = property(node, "request_height");
+    if (node.kind == Kind::image) {
+      const auto extent = image_extent(node.image_width, node.image_height, width, height);
+      width = extent.width; height = extent.height;
+    } else {
+      if (!width && node.kind == Kind::text_area) width = default_area_width;
+      if (!height) height = node.kind == Kind::scroll ? default_scroll_height : default_area_height;
+    }
+    return Call().number(methods.size, static_cast<jlong>(handle), static_cast<jint>(width), static_cast<jint>(height));
+  }
   void add(std::int64_t handle, Node node) {
     text_bytes += node.text.size();
     const auto window = node.window;
+    const bool lines = node.kind == Kind::text_area;
     nodes.emplace(handle, std::move(node));
     std::lock_guard<std::mutex> lock(routes_mutex);
-    routes()[handle] = {inbox, window};
+    routes()[handle] = {inbox, window, lines};
   }
   // Forget the subtree at handle: nodes, routes, queued events and snapshots.
   void forget(std::int64_t handle) {
@@ -250,7 +277,11 @@ struct Context::Impl {
       std::lock_guard<std::mutex> lock(routes_mutex);
       for (auto id : removed) routes().erase(id);
     }
-    for (auto id : removed) { text_bytes -= nodes.at(id).text.size(); nodes.erase(id); }
+    for (auto id : removed) {
+      const auto &node = nodes.at(id);
+      text_bytes -= node.text.size(); image_pixels -= node.image_width * node.image_height;
+      nodes.erase(id);
+    }
     {
       std::lock_guard<std::mutex> lock(inbox->mutex);
       auto &events = inbox->events;
@@ -301,28 +332,31 @@ Result Context::window(const std::string &title, std::int64_t width, std::int64_
   if (!handle) return failure("handle space exhausted");
   Call call;
   if (auto result = call.number(methods.window, static_cast<jlong>(handle), call.bytes(title)); !result) return result;
-  Impl::Node node{Kind::window, 0, handle, title, {{"width", width}, {"height", height}, {"visible", 0}, {"sensitive", 1}}, {}, 0};
+  Impl::Node node{Kind::window, 0, handle, title, {{"width", width}, {"height", height}, {"visible", 0}, {"sensitive", 1}}, {}, 0, 0, 0};
   impl_->add(handle, std::move(node));
   return success(handle);
 }
 
-Result Context::widget(const std::string &kind, std::int64_t parent, const std::string &label) {
+Result Context::widget(const std::string &kind, std::int64_t parent, const std::string &supplied) {
   NIL_UI_CHECK();
   static const std::map<std::string, Kind> kinds = {
       {"column", Kind::column}, {"row", Kind::row}, {"grid", Kind::grid}, {"label", Kind::label},
-      {"button", Kind::button}, {"entry", Kind::entry}, {"checkbox", Kind::checkbox}};
-  if (!valid_text(label)) return failure(text_error);
+      {"button", Kind::button}, {"entry", Kind::entry}, {"checkbox", Kind::checkbox},
+      {"text_area", Kind::text_area}, {"scroll", Kind::scroll}, {"image", Kind::image}};
+  if (!valid_text(supplied)) return failure(text_error);
+  const std::string label = kind == "text_area" ? normalize_lines(supplied) : supplied;
   if (label.size() > max_event_text_bytes - impl_->text_bytes) return failure("stored text limit exceeded (16 MiB per context)");
-  if (kind == "entry" && !entry_text_fits(label)) return failure("entry text exceeds 16384 Unicode characters");
+  if (kind == "entry" && !entry_text_fits(label)) return failure(entry_error);
+  if (kind == "text_area" && !area_text_fits(label)) return failure(area_error);
   auto *owner = impl_->find(parent);
   if (!owner) return Impl::bad_handle();
-  if (!container(owner->kind)) return failure("parent must be a window, row, column, or grid");
+  if (!container(owner->kind)) return failure(parent_error);
   if (impl_->nodes.size() >= max_widgets) return failure("widget limit exceeded (4096 per context)");
   const auto found = kinds.find(kind);
-  if (found == kinds.end()) return failure("widget kind must be column, row, grid, label, button, entry, or checkbox");
+  if (found == kinds.end()) return failure(kind_error);
   // Android measures and draws nested views recursively on a fixed stack.
   if (owner->depth >= max_depth) return failure("widgets nest at most 64 levels deep on Android");
-  Impl::Node node{found->second, parent, owner->window, label, {{"visible", 1}, {"sensitive", 1}}, {}, owner->depth + 1};
+  Impl::Node node{found->second, parent, owner->window, label, {{"visible", 1}, {"sensitive", 1}}, {}, owner->depth + 1, 0, 0};
   if (owner->kind == Kind::grid) {
     // The first free cell in column zero, as on the desktop providers.
     std::vector<std::pair<std::int64_t, std::int64_t>> occupied;
@@ -342,7 +376,13 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
   const auto enabled = static_cast<jboolean>(impl_->effective(owner, "sensitive"));
   if (auto result = call.number(methods.widget, static_cast<jlong>(handle), static_cast<jint>(node.kind),
         static_cast<jlong>(parent), call.bytes(label), enabled, static_cast<jint>(node.placement.row)); !result) return result;
+  const bool sized = accepts_size_request(node.kind);
   impl_->add(handle, std::move(node));
+  if (sized)
+    if (auto result = Impl::request_size(handle, impl_->nodes.at(handle)); !result) {
+      destroy_widget(handle);
+      return result;
+    }
   return success(handle);
 }
 
@@ -366,12 +406,14 @@ Result Context::grid_attach(std::int64_t grid, std::int64_t child, std::int64_t 
   return success();
 }
 
-Result Context::set_text(std::int64_t handle, const std::string &text) {
+Result Context::set_text(std::int64_t handle, const std::string &supplied) {
   NIL_UI_CHECK();
-  if (!valid_text(text)) return failure(text_error);
+  if (!valid_text(supplied)) return failure(text_error);
   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
+  const std::string text = node->kind == Kind::text_area ? normalize_lines(supplied) : supplied;
   if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
-  if (node->kind == Kind::entry && !entry_text_fits(text)) return failure("entry text exceeds 16384 Unicode characters");
+  if (node->kind == Kind::entry && !entry_text_fits(text)) return failure(entry_error);
+  if (node->kind == Kind::text_area && !area_text_fits(text)) return failure(area_error);
   if (text.size() > max_event_text_bytes - (impl_->text_bytes - node->text.size())) return failure("stored text limit exceeded (16 MiB per context)");
   Call call;
   if (auto result = call.number(methods.text, static_cast<jlong>(handle), call.bytes(text)); !result) return result;
@@ -384,10 +426,33 @@ Result Context::read_text(std::int64_t handle) {
   NIL_UI_CHECK();
   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
   if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
-  if (node->kind != Kind::entry) return {0, node->text, {}};
+  if (node->kind != Kind::entry && node->kind != Kind::text_area) return {0, node->text, {}};
   auto result = Call().text(methods.read_text, handle);
+  if (result && node->kind == Kind::text_area) result.text = normalize_lines(result.text);
   if (result && !valid_text(result.text)) return failure(text_error);
   return result;
+}
+
+Result Context::set_image(std::int64_t handle, const std::string &path) {
+  NIL_UI_CHECK();
+  auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
+  if (node->kind != Kind::image) return failure("set_image requires an image");
+  ImageFile file;
+  try { if (auto result = read_image(path, file); !result) return result; }
+  catch (...) { return failure("image allocation failed"); }
+  const auto retained = impl_->image_pixels - node->image_width * node->image_height;
+  if (file.width * file.height > max_context_image_pixels - retained) return failure(image_budget_error);
+  {
+    Call call;
+    const auto result = call.number(methods.image, static_cast<jlong>(handle), call.bytes(file.bytes),
+                                    static_cast<jint>(file.width), static_cast<jint>(file.height));
+    if (!result) return result;
+    if (!result.number) return failure("image file could not be decoded");
+  }
+  node->image_width = file.width; node->image_height = file.height;
+  impl_->image_pixels = retained + file.width * file.height;
+  if (auto result = Impl::request_size(handle, *node); !result) return result;
+  return success();
 }
 
 Result Context::set_number(std::int64_t handle, const std::string &property, std::int64_t value) {
@@ -398,6 +463,7 @@ Result Context::set_number(std::int64_t handle, const std::string &property, std
   };
   if (property == "focus") {
     if (value != 1) return failure("focus accepts only 1 to request keyboard focus");
+    if (container(node->kind) || node->kind == Kind::image) return failure("widget cannot receive keyboard focus");
     const auto result = send(handle, "focus", 1);
     if (!result) return result;
     return result.number ? success() : failure("widget cannot receive keyboard focus");
@@ -405,12 +471,27 @@ Result Context::set_number(std::int64_t handle, const std::string &property, std
   const bool flag = property == "visible" || property == "sensitive" || property == "hexpand" || property == "vexpand" || property == "checked";
   const bool margin = property == "margin" || property == "margin_start" || property == "margin_end" || property == "margin_top" || property == "margin_bottom";
   const bool size = property == "width" || property == "height";
-  if (!flag && !margin && !size && property != "spacing") return failure("unknown or read-only numeric property");
+  const bool request = property == "request_width" || property == "request_height";
+  if (!flag && !margin && !size && !request && property != "spacing" && property != "scroll_y")
+    return failure("unknown or read-only numeric property");
+  if (request) {
+    if (!accepts_size_request(node->kind)) return failure(request_error);
+    if (value < 0 || value > 16384) return failure("requested width and height must be between 0 and 16384");
+    node->properties[property] = value;
+    const auto result = Impl::request_size(handle, *node);
+    return result ? success() : result;
+  }
+  if (property == "scroll_y") {
+    if (node->kind != Kind::scroll) return failure(scroll_error);
+    if (value < 0 || value > std::numeric_limits<std::int32_t>::max()) return failure("scroll position must be between 0 and 2147483647");
+    const auto result = send(handle, "scroll_y", value);
+    return result ? success() : result;
+  }
   if (flag && value != 0 && value != 1) return failure("flag properties require exactly 0 or 1");
   if ((margin || property == "spacing") && (value < 0 || value > 4096)) return failure("margins and spacing must be between 0 and 4096");
   if (size && (node->kind != Kind::window || value < 1 || value > 16384)) return failure("width and height are window properties between 1 and 16384");
   if (property == "checked" && node->kind != Kind::checkbox) return failure("checked requires a checkbox");
-  if (property == "spacing" && !container(node->kind)) return failure("spacing requires a window, row, column, or grid");
+  if (property == "spacing" && !container(node->kind)) return failure(spacing_error);
 
   if (property == "margin") {
     for (const auto *side : {"margin_start", "margin_end", "margin_top", "margin_bottom"}) {
@@ -449,12 +530,20 @@ Result Context::read_number(std::int64_t handle, const std::string &property) {
   if (property == "effective_visible") return success(impl_->effective(node, "visible"));
   if (property == "effective_sensitive") return success(impl_->effective(node, "sensitive"));
   if (property == "focus") return read();
+  if (property == "scroll_y" || property == "scroll_max")
+    return node->kind == Kind::scroll ? read() : failure(scroll_error);
+  if (property == "image_width" || property == "image_height") {
+    if (node->kind != Kind::image) return failure("image dimensions require an image");
+    return success(property == "image_width" ? node->image_width : node->image_height);
+  }
+  if (property == "request_width" || property == "request_height")
+    return accepts_size_request(node->kind) ? success(Impl::property(*node, property)) : failure(request_error);
   if (property == "width" || property == "height") {
     const auto result = read(); // -1 before the first layout.
     if (!result || result.number >= 0) return result;
     return success(node->kind == Kind::window ? Impl::property(*node, property) : 0);
   }
-  if (property == "spacing" && !container(node->kind)) return failure("spacing requires a window, row, column, or grid");
+  if (property == "spacing" && !container(node->kind)) return failure(spacing_error);
   if (property == "margin") {
     const auto start = Impl::property(*node, "margin_start");
     for (const auto *side : {"margin_end", "margin_top", "margin_bottom"})

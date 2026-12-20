@@ -59,6 +59,14 @@ providers.
   Two things differ from the desktop: content wider than the screen shrinks,
   widest part first, so that text wraps; and tall content scrolls. Sizes are
   density-independent units. Widgets nest at most 64 deep.
+- **Scroll areas.** A window scrolls as a whole, and a scroll area inside it
+  keeps a drag for itself only while it has something to scroll.
+- **Images.** The framework's shared code reads and bounds the file. Pictures
+  over 4096 pixels on a side are decoded at a reduced size, because Android
+  refuses to draw very large bitmaps; the reported size is the file's own.
+- **Files.** A project's `assets` directory is packaged and copied to the
+  program's working directory once per installed version, so
+  `assets/picture.png` works on both platforms. Updating replaces these files.
 - **Lifetime.** Views belong to the process, not the activity, so rotation and
   activity recreation keep the program's state. Light or dark appearance is
   therefore chosen at launch and kept until the program ends.

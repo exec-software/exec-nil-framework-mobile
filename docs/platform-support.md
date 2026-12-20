@@ -45,7 +45,11 @@ full test suite.
 
 - No graphics, raw touch, audio, sensors or permissions.
 - Interface controls are those of `nil.std.ui`: labels, buttons, single-line
-  entries, checkboxes, rows, columns and grids. No lists, images or menus.
+  entries, text areas, checkboxes, images, rows, columns, grids and scroll
+  areas. No menus or dialogs. Every row of a long list is a real control, so
+  lists of thousands of rows will be slow.
+- Text areas, scroll areas and images come from a framework change that is not
+  in a release yet; `patches/framework/` carries it.
 - Programs poll for events, and keep polling in the background until Android
   suspends them.
 - NIL 1.0.0 supports sockets and secure random bytes only in its virtual

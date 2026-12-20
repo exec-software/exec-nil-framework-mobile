@@ -1,0 +1,2928 @@
+diff --git a/docs/design/NIL-0025-matrix-desktop-ui.md b/docs/design/NIL-0025-matrix-desktop-ui.md
+index 749bc29..d0fcbe6 100644
+--- a/docs/design/NIL-0025-matrix-desktop-ui.md
++++ b/docs/design/NIL-0025-matrix-desktop-ui.md
+@@ -113,3 +113,27 @@ accessibility support, bare-host installation or release qualification.
+ See the [UI contract](../standard-library/ui.md) and
+ [platform matrix](../platform-support.md) for the current deployment requirements
+ and separately recorded editor acceptance.
++
++## Addendum: text areas, scroll areas and images
++
++Three widget kinds extend `ui.v1` without changing an existing operation:
++`text_area` (8), `scroll` (9) and `image` (10). One intrinsic is new,
++`ui.v1.set_image(handle, path)`; sizes and scroll offsets are numeric
++properties. Programs built against the earlier contract are unaffected.
++
++- A scroll area is a container rather than a property of a column. It owns an
++  inner column, as a window does, so children, grids and subtree removal keep
++  one parent model. GTK applies an offset again after its next layout; Win32
++  and AppKit lay out synchronously. The observable rule is the same: an offset
++  past the end shows the end, including rows added immediately before it.
++- Text crosses the boundary with single newlines. Each provider converts at
++  its toolkit, so a model never compares unequal because of the platform.
++- Unread changes of one text area collapse to the last. Every change copies the
++  whole text, which would otherwise exhaust the event budget while typing.
++- Image bytes are read, bounded and checked for PNG or JPEG dimensions in
++  shared code before a platform decoder allocates pixels. Decoders are the
++  platform's own: GdkTexture, Windows Imaging Component loaded on first use,
++  and NSBitmapImageRep. No program gains a link dependency.
++
++`tests/ui_content_provider_contract.hpp` holds the assertions which every
++provider must pass.
+diff --git a/docs/standard-library/index.md b/docs/standard-library/index.md
+index bfa1dd8..6540f3e 100644
+--- a/docs/standard-library/index.md
++++ b/docs/standard-library/index.md
+@@ -89,12 +89,13 @@ execution routes, and editor integration.
+ ## Desktop UI
+ 
+ `nil.std.ui` supplies checked windows, rows, columns, grids, labels, buttons,
+-text entries, and checkboxes. Copied typed events and explicit text/flag models
++text entries, checkboxes, multi-line text areas, scroll areas and images. Copied typed events and explicit text/flag models
+ keep application logic in Matrix; the shared runtime owns native resources.
+ The provider uses GTK4 on Linux, Win32 on Windows and AppKit on macOS, returning
+ an explanatory error when the required provider or a display is unavailable.
+ See the [UI reference](ui.md)
+-and [NIL² counter application](../../examples/projects/nil2-counter).
++and the NIL² [counter](../../examples/projects/nil2-counter) and
++[notes](../../examples/projects/nil2-notes) applications.
+ 
+ ## NILData
+ 
+diff --git a/docs/standard-library/ui.md b/docs/standard-library/ui.md
+index dfa88ca..3a634cd 100644
+--- a/docs/standard-library/ui.md
++++ b/docs/standard-library/ui.md
+@@ -15,18 +15,22 @@ plain-text spelling. This presentation does not change numeric release or
+ artifact identities in `VERSION`.
+ 
+ This first version supports real windows, row and column layouts, grids,
+-labels, buttons, text entries and checkboxes. Application logic stays in Matrix;
++labels, buttons, text entries, checkboxes, multi-line text areas, vertically
++scrolling areas and PNG or JPEG images. Application logic stays in Matrix;
+ the provider implements widget operations and copies events across the runtime
+ boundary. It does not call application code from GTK callbacks.
+ 
+-## Run the example
++## Run the examples
+ 
+ The [counter and settings project](../../examples/projects/nil2-counter/README.md)
+ contains a complete event loop. Editing the name updates its greeting, the
+ checkbox changes the increment from one to ten, and the buttons increment,
+ reset and close the application.
+ 
+-With a current SDK on `PATH`, run from `examples/projects/nil2-counter`:
++The [notes project](../../examples/projects/nil2-notes/README.md) combines a
++picture, a multi-line editor and a list which scrolls to its newest row.
++
++With a current SDK on `PATH`, run from either project's directory:
+ 
+ ```sh
+ nilbuild run
+@@ -104,6 +108,9 @@ second window or widget.
+ | `create-column(parent)`, `create-row(parent)`, `create-grid(parent)` | `Result<Widget,text>`; nested layout containers. |
+ | `create-label(parent, text)`, `create-button(parent, text)` | `Result<Widget,text>`; labeled controls. |
+ | `create-entry(parent, text)`, `create-checkbox(parent, text)` | `Result<Widget,text>`; initial entry content or checkbox label. A new checkbox is unchecked. |
++| `create-text-area(parent, text)` | `Result<Widget,text>`; multi-line editable text. |
++| `create-scroll-area(parent)` | `Result<Widget,text>`; a container whose children form a vertically scrolling column. |
++| `create-image(parent, path, description)` | `Result<Widget,text>`; a picture loaded from a file, with the description assistive technology reads. |
+ | `show-window(window)`, `close-window(window)` | `Result<boolean,text>`; present or destroy the window. |
+ | `set-widget-text(widget, text)`, `widget-text(widget)` | Write or read label/entry text; reading returns `Result<text,text>`. |
+ | `set-checked(widget, boolean)`, `widget-checked(widget)` | Checkbox state; reading returns `Result<boolean,text>`. |
+@@ -111,6 +118,9 @@ second window or widget.
+ | `set-margin(widget, pixels)`, `set-spacing(container, pixels)` | Equal outer margins or spacing between children. For the window root, affect its automatic column. |
+ | `set-expansion(widget, horizontal, vertical)` | Set the two layout expansion flags. The writes are sequential, not transactional. |
+ | `attach-grid(grid, child, column, row, column-span, row-span)` | Reposition an existing child of that grid; it cannot reparent a widget. |
++| `set-requested-size(widget, width, height)` | Layout size of a text area, scroll area or image, 0–16,384 pixels. Zero restores that side's default. |
++| `set-scroll-position(area, pixels)`, `scroll-position(area)`, `scroll-limit(area)` | Set or read a scroll area's offset, and read its largest offset. |
++| `set-image(image, path)`, `image-width(image)`, `image-height(image)` | Replace a picture; read its size in pixels, or zero without one. |
+ | `focus-widget(widget)` | Request keyboard focus, normally after showing the window. |
+ | `activate-widget(widget)` | Request the provider's real activation of an enabled button or checkbox. |
+ | `widget-width(widget)`, `widget-height(widget)` | `Result<number,text>`; current allocation in pixels, which can be zero before layout. |
+@@ -125,6 +135,44 @@ one cell. `attach-grid` validates the new rectangle against existing child
+ rectangles. When rearranging a grid, choose an order that does not temporarily
+ overlap another child.
+ 
++### Text areas
++
++A text area wraps long lines and scrolls vertically. `widget-text` and change
++events always separate lines with a single newline, whatever the platform
++stores or a user pastes, so `sync-text` and `TextModel` work as they do for an
++entry. Enter inserts a line; Tab moves keyboard focus and is never typed.
++Content copied from a model can still contain tabs.
++
++Each change event carries the complete text. Consecutive changes of one text
++area which the application has not read yet are delivered as the last one.
++
++### Scroll areas
++
++A scroll area accepts children, spacing and expansion as a column does. It asks
++for the width of its content and a default height of 96 pixels: give it a
++requested height, or let it expand. A requested width is a minimum. Expanding
++children fill a scroll area that is taller than its content.
++
++A position past the end shows the end. Positions are applied once new children
++are laid out, so adding a row and then setting a very large position shows that
++row. `scroll-position` and `scroll-limit` read the current layout, which can
++take a few polls to include recent changes. Areas scroll vertically only, and
++every child is a real widget which counts against the widget limit.
++
++### Images
++
++Pictures are PNG or JPEG files. Relative paths resolve against the process's
++working directory. A picture is scaled to fit its space without changing its
++proportions, and centered there. It asks for its own pixel size by default;
++requesting one side sizes the other in proportion, and requesting both reserves
++that box. Pictures do not shrink to fit a window, so request a size for large
++ones. Resolution and orientation metadata in the file are ignored.
++
++A file that cannot be read or decoded is an error: `create-image` then leaves
++no widget, and `set-image` keeps the previous picture. `set-widget-text` and
++`widget-text` change and read the description. Images need GTK 4.6 or newer on
++Linux; an older GTK 4 reports an error for them and keeps every other control.
++
+ Closing a window invalidates its children and queued provider events. Calling
+ close again is an error. Runtime teardown closes any remaining windows, but
+ applications should close windows explicitly when they are finished.
+@@ -142,7 +190,7 @@ An `Event` contains `kind`, `window`, `target`, `content` and `checked`:
+ | Kind | Target | Event data |
+ | --- | --- | --- |
+ | `EventKind.Clicked` | `Option.Some` containing the button | Empty content. |
+-| `EventKind.TextChanged` | `Option.Some` containing the entry | A copy of the new text in `content`. |
++| `EventKind.TextChanged` | `Option.Some` containing the entry or text area | A copy of the new text in `content`. |
+ | `EventKind.Toggled` | `Option.Some` containing the checkbox | The new Boolean state in `checked`. |
+ | `EventKind.CloseRequested` | `Option.None` | A window-manager close request. The window remains open until `close-window` is called. |
+ 
+@@ -181,20 +229,24 @@ automatic subscription or asynchronous command system.
+ ## Bounds and errors
+ 
+ The provider validates text as NUL-free UTF-8. A value is limited to 1 MiB;
+-entries additionally accept at most 16,384 Unicode scalar values. Window
++entries additionally accept at most 16,384 Unicode scalar values, and text
++areas 262,144. Input typed on Windows is bounded in UTF-16 units, where a line
++break counts as two. One very long unbroken line can be slow to wrap. Window
+ dimensions are 1–16,384 pixels, margins and spacing are 0–4,096 pixels, and grid
+ coordinates and extents must remain within the provider's 0–65,535 range.
+ 
+ Each context allows 64 windows and 4,096 registered nodes, including windows.
+ It bounds queued events and outstanding snapshots at 4,096 each, with separate
+-16 MiB budgets for retained labels and event text. Queue overflow is reported
++16 MiB budgets for retained labels and event text. An image file is at most
++32 MiB, 8,192 pixels on a side and 33,554,432 pixels in total, and a context
++retains at most 67,108,864 decoded pixels. Queue overflow is reported
+ as an error rather than silently presenting a complete event stream. Handle
+ validation and these limits apply equally to VM and native execution.
+ 
+ Errors describe the failed operation or violated bound. Handle errors do not
+ grant access to another context's objects. GTK supplies system styling, fonts
+ and baseline accessibility behavior. Custom drawing, menus and dialogs,
+-virtualized views, a visual designer, and providers for other operating systems
++virtualized views, horizontal scrolling, label wrapping, a visual designer, and providers for other operating systems
+ are outside this initial release.
+ 
+ ## Testing
+diff --git a/examples/projects/nil2-notes/.gitignore b/examples/projects/nil2-notes/.gitignore
+new file mode 100644
+index 0000000..84c048a
+--- /dev/null
++++ b/examples/projects/nil2-notes/.gitignore
+@@ -0,0 +1 @@
++/build/
+diff --git a/examples/projects/nil2-notes/README.md b/examples/projects/nil2-notes/README.md
+new file mode 100644
+index 0000000..d80e509
+--- /dev/null
++++ b/examples/projects/nil2-notes/README.md
+@@ -0,0 +1,20 @@
++# NIL² notes
++
++A Matrix desktop application built with `nil.std.ui`. It shows a picture, a
++multi-line editor and a list of saved notes which scrolls to the newest one.
++
++With a current NIL SDK on `PATH`, run from this directory, because the picture
++is loaded from the relative path `assets/notebook.png`:
++
++```sh
++nilbuild run
++nilbuild run --target native
++```
++
++For tools built from a source checkout, add `--sdk /path/to/exec-nil-framework`
++and use that checkout's `nilbuild`.
++
++Type a note, press Tab to leave the editor, and activate **Save note**. The
++button is enabled only while the draft has text. See the
++[UI reference](../../../docs/standard-library/ui.md) for the API, its limits
++and the display each platform needs.
+diff --git a/examples/projects/nil2-notes/assets/notebook.png b/examples/projects/nil2-notes/assets/notebook.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..24608a36a5dd64c14fdab381ec50b583a21b6b3b
+GIT binary patch
+literal 873
+zcmeAS@N?(olHy`uVBq!ia0vp^2_VeD3?#3*wSy%72l#}z{`&q7$W)72pd2~RD0S(d
+zKR;i;c_AG#=kU3kzrVi+Dw2(ydg{s@hR{_j_gru-Uj6IGNA;Kmw;nuVsIOOxSy(&g
+z;MKd2e*Jj+`}b#t`u`07|7(ZOP>r4slv0mfWM98OG;~$}$`ikSeq><qW?-mbuxV#7
+z?&bEHDIc-G-o9QbW{z6SJhiBKsxkBR<JYUkE>w$Ktevo2J84N&#g^FCEupLacP=?H
+zd(-Jvt5$6}a^=kbGymV+{r|uI=l3^2XHyOwDjeB>rZ|)Y`33)D`1|i4>;HfM92o`v
+zGyna2#qkf*ng9RwyO<aSmljN7VgA2SP*Bj(@jr`>Q+=<1<_=j$!T-#T|C#@@@-rnc
+zFfgZ{zRkeEc+=CxF{I+w+gZ=^4mk+4thY=*lPGOqd*#c$>QDdHizY`EJl<m_<Y+Ba
+z|K0ljtG20WoOd^!n8&oHb(fo1CethN3zv^6E^6rdzgzeBD_dFlxha2|G?bWDTt3}+
+z+~TvU>~1%s6S>oCT&xak%9zh-sC)k0ah1(#ZZjMXeK!{P_tEmX&n*@O^E=r>tLk+t
+z3T%D)I6WqtIJDn0G+X~(U_sqA{Y+kiCFV(C^G}*<9Qf<UR?>ct>42z+!?oXk#1k%l
+zdepYVf`QqK!-0XROrT(arh<c|Q@9z&1CMo@Cua*ZJlJd>!0XA%cq8W3D#q-hvmwjc
+zrmXz1P?3T0cJbvo47}!Biy6&!zdYpH2xL#y;&(XgEB$lUo`b&OdR_dyj2s7Uilhh6
+z@fB=nkS)F3#Gsj%CC=ngcKL%()Sn!!P{9Tf^IVb3Pgu-*&n@|JL7;(w<&SVf=(lNc
+zG0e<SoeaO6_@_J0<z4%}PK~`(v}!AhjWgrhDJw3jud#c`{DX0!MVV|uY1KWOzNb#2
+z7aBe0#VmhXEvRzJhfBEN-?g>_x707}JKnUiWuu#M^3QMAmz}WXxckz%bk*@!FK=dR
+zHb=RcT<VXmmWX_y+dE@#`;DW$RjKPP?w(j)oE%>s&2>dTY^~Fd36J)1gOZ)6tDnm{
+Hr-UW|<O*$k
+
+literal 0
+HcmV?d00001
+
+diff --git a/examples/projects/nil2-notes/nil.project.nildata b/examples/projects/nil2-notes/nil.project.nildata
+new file mode 100644
+index 0000000..a0adbbe
+--- /dev/null
++++ b/examples/projects/nil2-notes/nil.project.nildata
+@@ -0,0 +1,7 @@
++nildata 1
++object
++  schema is "nil.project.v1"
++  name is "nil2-notes"
++  entry is "src/main.matrix"
++  outputDirectory is "build"
++end object
+diff --git a/examples/projects/nil2-notes/src/main.matrix b/examples/projects/nil2-notes/src/main.matrix
+new file mode 100644
+index 0000000..9fea6b0
+--- /dev/null
++++ b/examples/projects/nil2-notes/src/main.matrix
+@@ -0,0 +1,73 @@
++book nil2.notes
++
++read nil.std.ui
++read nil.std.core.option
++read nil.std.core.result
++read nil.std.threading
++
++ui-value of type T receives outcome as Result of T, text, operation as text returns T begin paragraph
++    consider outcome
++        when Result.Ok holding found then give found
++        when Result.Error holding failure then evaluate panic with ("NIL²: " plus operation plus ": " plus failure)
++    end consider
++end paragraph
++
++!!! One saved note is a label below a small heading, inside the scroll area.
++add-note receives shelf as Widget, number-of-note as number, content as text begin paragraph
++    value note-column is ui-value of Widget with outcome being (create-column with shelf), operation being "create note"
++    evaluate ui-value of boolean with outcome being (set-spacing with note-column, 4), operation being "space note"
++    evaluate ui-value of Widget with outcome being (create-label with note-column, formatted "Note {number-of-note}"), operation being "create note heading"
++    evaluate ui-value of Widget with outcome being (create-label with note-column, content), operation being "create note content"
++end paragraph
++
++main returns override integer begin paragraph
++    value surface is ui-value of Window with outcome being (create-window with "NIL² — Notes", 480, 560), operation being "open window"
++    value root is window-root with surface
++    evaluate ui-value of boolean with outcome being (set-margin with root, 16), operation being "set window margin"
++    evaluate ui-value of boolean with outcome being (set-spacing with root, 12), operation being "set window spacing"
++
++    value picture is ui-value of Widget with outcome being (create-image with root, "assets/notebook.png", "A notebook"), operation being "load picture"
++    evaluate ui-value of boolean with outcome being (set-requested-size with picture, 0, 72), operation being "size picture"
++    value editor is ui-value of Widget with outcome being (create-text-area with root, ""), operation being "create editor"
++    evaluate ui-value of boolean with outcome being (set-requested-size with editor, 0, 110), operation being "size editor"
++    value actions is ui-value of Widget with outcome being (create-row with root), operation being "create actions"
++    evaluate ui-value of boolean with outcome being (set-spacing with actions, 8), operation being "space actions"
++    value save is ui-value of Widget with outcome being (create-button with actions, "Save note"), operation being "create save button"
++    value finish is ui-value of Widget with outcome being (create-button with actions, "Close"), operation being "create close button"
++    value shelf is ui-value of Widget with outcome being (create-scroll-area with root), operation being "create note list"
++    evaluate ui-value of boolean with outcome being (set-spacing with shelf, 12), operation being "space note list"
++    evaluate ui-value of boolean with outcome being (set-expansion with shelf, yes, yes), operation being "expand note list"
++
++    value draft is create-text-model with ""
++    variable saved as number is 0
++    variable running as boolean is yes
++    evaluate ui-value of boolean with outcome being (set-sensitive with save, no), operation being "disable save button"
++    evaluate ui-value of boolean with outcome being (show-window with surface), operation being "show window"
++    evaluate ui-value of boolean with outcome being (focus-widget with editor), operation being "focus editor"
++
++    repeat while running
++        value pending is ui-value of PendingEvent with outcome being (poll-event with surface), operation being "poll events"
++        consider pending
++            when Option.None then evaluate sleep-ms with 16
++            when Option.Some holding notification then begin block
++                when is-close-request with notification then
++                    set running to no
++                otherwise when (is-click with notification) and (event-for with notification, finish) then
++                    set running to no
++                otherwise when (is-click with notification) and (event-for with notification, save) then
++                    set saved to saved plus 1
++                    evaluate add-note with shelf, saved, draft.content
++                    evaluate ui-value of boolean with outcome being (set-scroll-position with shelf, 2147483647), operation being "show newest note"
++                    evaluate update-text-model with draft, ""
++                    evaluate ui-value of boolean with outcome being (sync-text with editor, draft), operation being "clear editor"
++                    evaluate ui-value of boolean with outcome being (set-sensitive with save, no), operation being "disable save button"
++                    evaluate ui-value of boolean with outcome being (focus-widget with editor), operation being "focus editor"
++                otherwise when apply-text-event with draft, editor, notification then
++                    evaluate ui-value of boolean with outcome being (set-sensitive with save, draft.content does not equal ""), operation being "update save button"
++                end when
++            end block
++        end consider
++    end repeat
++    evaluate ui-value of boolean with outcome being (close-window with surface), operation being "close window"
++    give 0
++end paragraph
+diff --git a/nilcompiler/src/llvm_backend.cpp b/nilcompiler/src/llvm_backend.cpp
+index 7cce068..c30dd79 100644
+--- a/nilcompiler/src/llvm_backend.cpp
++++ b/nilcompiler/src/llvm_backend.cpp
+@@ -9432,6 +9432,7 @@ int NativeCodegen::executeJIT(const std::vector<std::string> &program_args) {
+   expose_runtime_symbol("nyrt_ui_v1_widget", &nyrt_ui_v1_widget);
+   expose_runtime_symbol("nyrt_ui_v1_grid_attach", &nyrt_ui_v1_grid_attach);
+   expose_runtime_symbol("nyrt_ui_v1_set_text", &nyrt_ui_v1_set_text);
++  expose_runtime_symbol("nyrt_ui_v1_set_image", &nyrt_ui_v1_set_image);
+   expose_runtime_symbol("nyrt_ui_v1_read_text", &nyrt_ui_v1_read_text);
+   expose_runtime_symbol("nyrt_ui_v1_set_number", &nyrt_ui_v1_set_number);
+   expose_runtime_symbol("nyrt_ui_v1_read_number", &nyrt_ui_v1_read_number);
+diff --git a/nilcompiler/src/native_runtime.cpp b/nilcompiler/src/native_runtime.cpp
+index ae3acc0..9ab6340 100644
+--- a/nilcompiler/src/native_runtime.cpp
++++ b/nilcompiler/src/native_runtime.cpp
+@@ -740,6 +740,10 @@ std::int32_t nyrt_ui_v1_set_text(std::int64_t handle, const char *text,
+     std::int64_t *value, const char **error) noexcept {
+   return ui_number_result(value, error, [&] { return context.ui.set_text(handle, ui_text_argument(text)); });
+ }
++std::int32_t nyrt_ui_v1_set_image(std::int64_t handle, const char *path,
++    std::int64_t *value, const char **error) noexcept {
++  return ui_number_result(value, error, [&] { return context.ui.set_image(handle, ui_text_argument(path)); });
++}
+ std::int32_t nyrt_ui_v1_read_text(std::int64_t handle,
+     const char **value, const char **error) noexcept {
+   return ui_text_result(value, error, [&] { return context.ui.read_text(handle); });
+diff --git a/nilcompiler/src/native_runtime.hpp b/nilcompiler/src/native_runtime.hpp
+index 4895d55..da0c7d7 100644
+--- a/nilcompiler/src/native_runtime.hpp
++++ b/nilcompiler/src/native_runtime.hpp
+@@ -32,6 +32,8 @@ std::int32_t nyrt_ui_v1_grid_attach(std::int64_t grid, std::int64_t child, std::
+     std::int64_t *value, const char **error) noexcept;
+ std::int32_t nyrt_ui_v1_set_text(std::int64_t handle, const char *text,
+     std::int64_t *value, const char **error) noexcept;
++std::int32_t nyrt_ui_v1_set_image(std::int64_t handle, const char *path,
++    std::int64_t *value, const char **error) noexcept;
+ std::int32_t nyrt_ui_v1_read_text(std::int64_t handle,
+     const char **value, const char **error) noexcept;
+ std::int32_t nyrt_ui_v1_set_number(std::int64_t handle, const char *property, std::int64_t number,
+diff --git a/nilcompiler/src/ui_image.hpp b/nilcompiler/src/ui_image.hpp
+new file mode 100644
+index 0000000..d081626
+--- /dev/null
++++ b/nilcompiler/src/ui_image.hpp
+@@ -0,0 +1,118 @@
++/*
++ * Copyright (C) 2008 - 2026 Execute Software. All rights reserved.
++ * SPDX-License-Identifier: MIT
++ */
++#pragma once
++// Toolkit-independent admission of image files for the ui.v1 contract. Every
++// provider reads the same bounded bytes and checks the dimensions in the file
++// header here, before its platform decoder allocates pixels. The header is
++// only an admission check: the decoder still has to accept the file.
++#include "ui_runtime_shared.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <system_error>
++
++namespace ny::ui {
++namespace {
++
++constexpr std::size_t max_image_file_bytes = 32 * 1024 * 1024;
++constexpr std::int64_t max_image_side = 8192;
++constexpr std::int64_t max_image_pixels = 32 * 1024 * 1024;
++// Decoded pixels retained by one context, at four bytes each.
++constexpr std::int64_t max_context_image_pixels = 64 * 1024 * 1024;
++const char *image_budget_error = "decoded image limit exceeded (67108864 pixels per context)";
++
++struct ImageFile {
++  std::string bytes;
++  std::int64_t width = 0, height = 0;
++};
++
++bool image_dimensions(const std::string &bytes, std::int64_t &width, std::int64_t &height) {
++  const auto byte = [&](std::size_t index) {
++    return static_cast<std::int64_t>(static_cast<unsigned char>(bytes[index]));
++  };
++  static const std::string png("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16);
++  if (bytes.size() >= 24 && bytes.compare(0, png.size(), png) == 0) {
++    width = byte(16) << 24 | byte(17) << 16 | byte(18) << 8 | byte(19);
++    height = byte(20) << 24 | byte(21) << 16 | byte(22) << 8 | byte(23);
++    return true;
++  }
++  if (bytes.size() < 4 || byte(0) != 0xff || byte(1) != 0xd8) return false;
++  for (std::size_t index = 2; index + 4 <= bytes.size();) {
++    if (byte(index) != 0xff) return false;
++    const auto marker = byte(index + 1);
++    if (marker == 0xff) { ++index; continue; } // Fill byte before a marker.
++    if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { index += 2; continue; }
++    if (marker == 0xd9 || marker == 0xda) return false; // Pixels before a frame header.
++    const auto length = static_cast<std::size_t>(byte(index + 2) << 8 | byte(index + 3));
++    if (length < 2 || length > bytes.size() - index - 2) return false;
++    const bool frame = marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc;
++    if (frame) {
++      if (length < 7) return false;
++      height = byte(index + 5) << 8 | byte(index + 6);
++      width = byte(index + 7) << 8 | byte(index + 8);
++      return true;
++    }
++    index += 2 + length;
++  }
++  return false;
++}
++
++// Relative paths resolve against the process working directory.
++Result read_image(const std::string &path, ImageFile &image) {
++  if (!valid_text(path) || path.empty()) return failure("image path must be nonempty valid UTF-8 text");
++  std::error_code error;
++  const auto file = std::filesystem::u8path(path);
++  if (!std::filesystem::is_regular_file(file, error) || error)
++    return failure("image file does not exist or is not a regular file");
++  std::ifstream input(file, std::ios::binary);
++  if (!input) return failure("image file could not be opened");
++  // Read one byte past the bound instead of trusting a size that can change.
++  std::string bytes;
++  char block[65536];
++  while (input.read(block, sizeof block) || input.gcount()) {
++    bytes.append(block, static_cast<std::size_t>(input.gcount()));
++    if (bytes.size() > max_image_file_bytes) return failure("image file exceeds 33554432 bytes");
++  }
++  if (input.bad()) return failure("image file could not be read");
++  std::int64_t width = 0, height = 0;
++  if (!image_dimensions(bytes, width, height)) return failure("image file must be a PNG or JPEG image");
++  if (width < 1 || height < 1 || width > max_image_side || height > max_image_side ||
++      width * height > max_image_pixels)
++    return failure("image dimensions must be between 1 and 8192, with at most 33554432 pixels");
++  image.bytes = std::move(bytes); image.width = width; image.height = height;
++  return success();
++}
++
++// The layout size of an image: its own pixels, or the requested size. One
++// requested side keeps the image's proportions for the other.
++struct ImageExtent { std::int64_t width = 0, height = 0; };
++ImageExtent image_extent(std::int64_t width, std::int64_t height,
++                         std::int64_t requested_width, std::int64_t requested_height) {
++  if (requested_width && requested_height) return {requested_width, requested_height};
++  if (!width || !height) return {requested_width, requested_height};
++  const auto scaled = [](std::int64_t side, std::int64_t numerator, std::int64_t denominator) {
++    return std::clamp<std::int64_t>((side * numerator + denominator / 2) / denominator, 1, 16384);
++  };
++  if (requested_width) return {requested_width, scaled(height, requested_width, width)};
++  if (requested_height) return {scaled(width, requested_height, height), requested_height};
++  return {width, height};
++}
++
++// The largest centered rectangle with the image's proportions.
++// Toolkits which fit pictures themselves do not need it.
++struct ImageFrame { double x = 0, y = 0, width = 0, height = 0; };
++[[maybe_unused]] ImageFrame image_frame(std::int64_t width, std::int64_t height, double area_width, double area_height) {
++  if (width < 1 || height < 1 || area_width <= 0 || area_height <= 0) return {};
++  const double scale = std::min(area_width / static_cast<double>(width), area_height / static_cast<double>(height));
++  const double shown_width = static_cast<double>(width) * scale, shown_height = static_cast<double>(height) * scale;
++  return {(area_width - shown_width) / 2, (area_height - shown_height) / 2, shown_width, shown_height};
++}
++
++} // namespace
++} // namespace ny::ui
+diff --git a/nilcompiler/src/ui_intrinsic.hpp b/nilcompiler/src/ui_intrinsic.hpp
+index 15bddaf..b1a3d00 100644
+--- a/nilcompiler/src/ui_intrinsic.hpp
++++ b/nilcompiler/src/ui_intrinsic.hpp
+@@ -33,7 +33,7 @@ inline std::optional<Intrinsic> intrinsic(const std::string &name) {
+   else if (op == "window") value.parameters = {"text", "i64", "i64"};
+   else if (op == "widget") value.parameters = {"text", "i64", "text"};
+   else if (op == "grid_attach") value.parameters = {"i64", "i64", "i64", "i64", "i64", "i64"};
+-  else if (op == "set_text" || op == "read_number" || op == "event_number")
++  else if (op == "set_text" || op == "set_image" || op == "read_number" || op == "event_number")
+     value.parameters = {"i64", "text"};
+   else if (op == "set_number") value.parameters = {"i64", "text", "i64"};
+   else if (op == "read_text" || op == "event_text") {
+diff --git a/nilcompiler/src/ui_runtime.cpp b/nilcompiler/src/ui_runtime.cpp
+index a8f15ac..d667b7e 100644
+--- a/nilcompiler/src/ui_runtime.cpp
++++ b/nilcompiler/src/ui_runtime.cpp
+@@ -7,9 +7,11 @@
+ // never compiled elsewhere and carries no platform conditionals.
+ #include "ui_runtime.hpp"
+ #include "ui_runtime_shared.hpp"
++#include "ui_image.hpp"
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cmath>
+ #include <deque>
+ #include <limits>
+ #include <map>
+@@ -26,11 +28,18 @@ namespace {
+ // not reproduce toolkit object layouts or depend on the legacy generic FFI.
+ struct GtkWidget; struct GtkWindow; struct GtkBox; struct GtkGrid;
+ struct GtkLabel; struct GtkButton; struct GtkEditable; struct GtkCheckButton; struct GtkEntry;
+-struct GObject; struct GClosure; struct GMainContext;
++struct GtkScrolledWindow; struct GtkTextView; struct GtkTextBuffer; struct GtkAdjustment; struct GtkPicture;
++struct GObject; struct GClosure; struct GMainContext; struct GdkPaintable; struct GBytes; struct GtkOverlay;
++// GtkTextIter is a caller-allocated value of 80 bytes whose fields are private.
++struct GtkTextIter { alignas(16) unsigned char storage[256]; };
+ enum GtkOrientation { horizontal = 0, vertical = 1 };
+ using Callback = void (*)();
+ using ClosureNotify = void (*)(void *, GClosure *);
++using DestroyNotify = void (*)(void *);
++using TickCallback = int (*)(GtkWidget *, void *, void *);
+ enum ConnectFlags { connect_default = 0 };
++enum ScrollPolicy { scroll_automatic = 1, scroll_never = 2, scroll_external = 3 };
++enum WrapMode { wrap_word_char = 3 };
+ 
+ 
+ 
+@@ -71,6 +80,40 @@ struct Api {
+   X(int, gtk_check_button_get_active, (GtkCheckButton *)) \
+   X(void, gtk_check_button_set_active, (GtkCheckButton *, int)) \
+   X(void, gtk_check_button_set_label, (GtkCheckButton *, const char *)) \
++  X(GtkWidget *, gtk_scrolled_window_new, ()) \
++  X(void, gtk_scrolled_window_set_policy, (GtkScrolledWindow *, int, int)) \
++  X(void, gtk_scrolled_window_set_child, (GtkScrolledWindow *, GtkWidget *)) \
++  X(void, gtk_scrolled_window_set_has_frame, (GtkScrolledWindow *, int)) \
++  X(GtkAdjustment *, gtk_scrolled_window_get_vadjustment, (GtkScrolledWindow *)) \
++  X(double, gtk_adjustment_get_value, (GtkAdjustment *)) \
++  X(double, gtk_adjustment_get_upper, (GtkAdjustment *)) \
++  X(double, gtk_adjustment_get_page_size, (GtkAdjustment *)) \
++  X(void, gtk_adjustment_set_value, (GtkAdjustment *, double)) \
++  X(unsigned, gtk_widget_add_tick_callback, (GtkWidget *, TickCallback, void *, DestroyNotify)) \
++  X(void, gtk_widget_remove_tick_callback, (GtkWidget *, unsigned)) \
++  X(void, gtk_widget_set_size_request, (GtkWidget *, int, int)) \
++  X(GtkWidget *, gtk_text_view_new, ()) \
++  X(void, gtk_text_view_set_wrap_mode, (GtkTextView *, int)) \
++  X(void, gtk_text_view_set_accepts_tab, (GtkTextView *, int)) \
++  X(GtkTextBuffer *, gtk_text_view_get_buffer, (GtkTextView *)) \
++  X(void, gtk_text_buffer_set_text, (GtkTextBuffer *, const char *, int)) \
++  X(int, gtk_text_buffer_get_char_count, (GtkTextBuffer *)) \
++  X(void, gtk_text_buffer_get_bounds, (GtkTextBuffer *, GtkTextIter *, GtkTextIter *)) \
++  X(char *, gtk_text_buffer_get_text, (GtkTextBuffer *, const GtkTextIter *, const GtkTextIter *, int)) \
++  X(GtkWidget *, gtk_picture_new, ()) \
++  X(void, gtk_picture_set_paintable, (GtkPicture *, GdkPaintable *)) \
++  X(void, gtk_picture_set_alternative_text, (GtkPicture *, const char *)) \
++  X(GtkWidget *, gtk_overlay_new, ()) \
++  X(void, gtk_overlay_set_child, (GtkOverlay *, GtkWidget *)) \
++  X(void, gtk_overlay_add_overlay, (GtkOverlay *, GtkWidget *)) \
++  X(void, gtk_text_view_set_left_margin, (GtkTextView *, int)) \
++  X(void, gtk_text_view_set_right_margin, (GtkTextView *, int)) \
++  X(void, gtk_text_view_set_top_margin, (GtkTextView *, int)) \
++  X(void, gtk_text_view_set_bottom_margin, (GtkTextView *, int)) \
++  X(GBytes *, g_bytes_new, (const void *, std::size_t)) \
++  X(void, g_bytes_unref, (GBytes *)) \
++  X(void, g_free, (void *)) \
++  X(void, g_signal_stop_emission_by_name, (void *, const char *)) \
+   X(int, gtk_widget_activate, (GtkWidget *)) \
+   X(void, gtk_widget_set_visible, (GtkWidget *, int)) \
+   X(int, gtk_widget_get_visible, (GtkWidget *)) \
+@@ -98,6 +141,7 @@ struct Api {
+ #define DECLARE_SYMBOL(result, name, arguments) result (*name) arguments = nullptr;
+   UI_SYMBOLS(DECLARE_SYMBOL)
+ #undef DECLARE_SYMBOL
++  void *(*gdk_texture_new_from_bytes)(GBytes *, void **) = nullptr;
+   Api() noexcept {
+     // Keep these libraries loaded: GTK owns process-wide types, callbacks and
+     // caches which must not outlive their code. No display is opened here.
+@@ -112,6 +156,9 @@ struct Api {
+     if (!name) return;
+     UI_SYMBOLS(LOAD_SYMBOL)
+ #undef LOAD_SYMBOL
++    // Added in GTK 4.6. An older GTK 4 keeps every other control.
++    gdk_texture_new_from_bytes = reinterpret_cast<decltype(gdk_texture_new_from_bytes)>(
++        dlsym(gtk, "gdk_texture_new_from_bytes"));
+     loaded = gtk_get_major_version() == 4;
+   }
+ #undef UI_SYMBOLS
+@@ -124,22 +171,30 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+   struct Node {
+     Kind kind;
+     GtkWidget *object = nullptr;
+-    GtkWidget *root = nullptr; // Window's auto-column, owned by GTK's parent tree.
++    GtkWidget *root = nullptr; // Auto-column of a window or scroll area, owned by GTK's parent tree.
++    GtkWidget *view = nullptr; // A text area's GtkTextView, or an image's GtkPicture, inside the node's object.
++    GtkWidget *sizer = nullptr; // An image's empty child which alone determines its size.
++    void *texture = nullptr;   // An image's decoded GdkTexture; this node owns the reference.
++    std::int64_t image_width = 0, image_height = 0;
++    std::int64_t scroll_target = 0;
++    unsigned scroll_tick = 0;
+     std::int64_t parent = 0, window = 0;
+     std::string text;
+     std::map<std::string, std::int64_t> properties;
+-    std::vector<unsigned long> signals;
++    std::vector<std::pair<void *, unsigned long>> signals;
+     Placement placement;
+     unsigned suppress = 0;
+     bool event_failure = false; // Window-local: another window must not consume this error.
+   };
+   struct SignalData { std::weak_ptr<Impl> context; std::int64_t handle; std::int64_t kind; };
++  struct ScrollData { std::weak_ptr<Impl> context; std::int64_t handle; unsigned frames; };
+   std::thread::id owner = std::this_thread::get_id();
+   std::map<std::int64_t, Node> nodes;
+   std::deque<Event> events;
+   std::map<std::int64_t, Event> snapshots;
+   std::size_t event_bytes = 0, snapshot_bytes = 0;
+   std::size_t text_bytes = 0;
++  std::int64_t image_pixels = 0;
+   std::atomic<bool> active{true};
+ 
+   // Deferred teardown keeps GTK calls on its UI thread even when an embedding
+@@ -200,16 +255,92 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+     // Matrix decides when to close. GTK must not destroy a still-live handle.
+     return 1;
+   }
++  static GtkWidget *content(const Node &node) { return node.root ? node.root : node.object; }
++  static GtkTextBuffer *buffer(const Node &node) {
++    return api().gtk_text_view_get_buffer(reinterpret_cast<GtkTextView *>(node.view));
++  }
++  static GtkAdjustment *scrolling(const Node &node) {
++    return api().gtk_scrolled_window_get_vadjustment(reinterpret_cast<GtkScrolledWindow *>(node.object));
++  }
++  static bool area_text(const Node &node, std::string &text) {
++    auto &a = api();
++    GtkTextIter start, end;
++    a.gtk_text_buffer_get_bounds(buffer(node), &start, &end);
++    char *value = a.gtk_text_buffer_get_text(buffer(node), &start, &end, 1);
++    if (!value) return false;
++    const std::unique_ptr<char, void (*)(void *)> owned(value, a.g_free);
++    text = normalize_lines(value);
++    return true;
++  }
++  // GtkTextBuffer has no maximum length. Refuse an insertion which would pass
++  // the bound before it happens, as GtkEntry does for a single line.
++  static void insert_text(GtkTextBuffer *target, GtkTextIter *, const char *text, int length, void *) noexcept {
++    auto &a = api();
++    std::size_t added = 0;
++    for (int index = 0; length < 0 ? text[index] != 0 : index < length; ++index)
++      if ((static_cast<unsigned char>(text[index]) & 0xc0) != 0x80) ++added;
++    if (static_cast<std::size_t>(a.gtk_text_buffer_get_char_count(target)) + added > max_area_characters)
++      a.g_signal_stop_emission_by_name(target, "insert-text");
++  }
++  // GTK lays new children out on the next frame, so an offset requested right
++  // after adding them is applied again once that layout has run. Tick
++  // callbacks run before their frame's layout; the second one follows it.
++  static int scroll_after_layout(GtkWidget *, void *, void *raw) noexcept {
++    auto *data = static_cast<ScrollData *>(raw);
++    if (++data->frames < 2) return 1;
++    if (auto context = data->context.lock(); context && context->active.load())
++      if (auto *node = context->find(data->handle)) {
++        node->scroll_tick = 0;
++        api().gtk_adjustment_set_value(scrolling(*node), static_cast<double>(node->scroll_target));
++      }
++    return 0;
++  }
++  void scroll_to(std::int64_t handle, Node &node, std::int64_t offset) {
++    auto &a = api();
++    auto data = std::make_unique<ScrollData>(ScrollData{weak_from_this(), handle, 0});
++    if (node.scroll_tick) a.gtk_widget_remove_tick_callback(node.object, node.scroll_tick);
++    node.scroll_target = offset;
++    a.gtk_adjustment_set_value(scrolling(node), static_cast<double>(offset));
++    node.scroll_tick = a.gtk_widget_add_tick_callback(node.object, &scroll_after_layout, data.get(),
++        [](void *value) { delete static_cast<ScrollData *>(value); });
++    data.release();
++  }
++  static std::int64_t requested(const Node &node, const char *name) {
++    const auto found = node.properties.find(name);
++    return found == node.properties.end() ? 0 : found->second;
++  }
++  static void apply_request(const Node &node) {
++    auto &a = api();
++    const auto width = requested(node, "request_width"), height = requested(node, "request_height");
++    if (node.kind == Kind::text_area)
++      a.gtk_widget_set_size_request(node.object, static_cast<int>(width ? width : default_area_width),
++                                    static_cast<int>(height ? height : default_area_height));
++    else if (node.kind == Kind::scroll)
++      a.gtk_widget_set_size_request(node.object, width ? static_cast<int>(width) : -1,
++                                    static_cast<int>(height ? height : default_scroll_height));
++    else if (node.kind == Kind::image) {
++      const auto extent = image_extent(node.image_width, node.image_height, width, height);
++      a.gtk_widget_set_size_request(node.sizer, static_cast<int>(extent.width), static_cast<int>(extent.height));
++    }
++  }
++  // Drops what a node holds besides its place in the widget tree.
++  void release(Node &node) noexcept {
++    text_bytes -= node.text.size();
++    image_pixels -= node.image_width * node.image_height;
++    if (node.texture) api().g_object_unref(node.texture);
++    api().g_object_unref(node.object);
++  }
+   void connect(std::int64_t handle, const char *name, std::int64_t kind, bool closing = false) {
+     auto &node = nodes.at(handle);
+     auto data = std::make_unique<SignalData>(SignalData{weak_from_this(), handle, kind});
+     // Reserve before GTK takes ownership, so allocation failure cannot leave an
+     // untracked live signal attached to a widget being rolled back.
+     node.signals.reserve(node.signals.size() + 1);
++    void *source = node.kind == Kind::text_area ? static_cast<void *>(buffer(node)) : node.object;
+     auto callback = closing ? reinterpret_cast<Callback>(&close_requested) : reinterpret_cast<Callback>(&notify);
+-    auto signal = api().g_signal_connect_data(node.object, name, callback, data.get(), &destroy_signal, connect_default);
++    auto signal = api().g_signal_connect_data(source, name, callback, data.get(), &destroy_signal, connect_default);
+     data.release();
+-    node.signals.push_back(signal);
++    node.signals.emplace_back(source, signal);
+   }
+   void enqueue(std::int64_t handle, std::int64_t kind) noexcept {
+     const auto mark_failure = [&] {
+@@ -221,12 +352,22 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+       if (!node || node->suppress) return;
+       Event event{kind, handle, node->window, 0, {}};
+       if (kind == 2) {
+-        const char *value = api().gtk_editable_get_text(reinterpret_cast<GtkEditable *>(node->object));
+-        if (!value) { mark_failure(); return; }
+-        event.text = value;
++        if (node->kind == Kind::text_area) {
++          if (!area_text(*node, event.text)) { mark_failure(); return; }
++        } else {
++          const char *value = api().gtk_editable_get_text(reinterpret_cast<GtkEditable *>(node->object));
++          if (!value) { mark_failure(); return; }
++          event.text = value;
++        }
+         if (!valid_text(event.text)) { mark_failure(); return; }
+       } else if (kind == 3)
+         event.checked = api().gtk_check_button_get_active(reinterpret_cast<GtkCheckButton *>(node->object)) ? 1 : 0;
++      // Each change carries the whole text. Keep only the last of an unread run
++      // so typing in a long document cannot exhaust the event text budget.
++      if (kind == 2 && node->kind == Kind::text_area && !events.empty() &&
++          events.back().kind == 2 && events.back().target == handle) {
++        event_bytes -= events.back().text.size(); events.pop_back();
++      }
+       if (events.size() >= max_events || event.text.size() > max_event_text_bytes - event_bytes) {
+         mark_failure(); return;
+       }
+@@ -235,8 +376,10 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+     } catch (...) { mark_failure(); }
+   }
+   void disconnect(Node &node) noexcept {
+-    for (auto signal : node.signals) api().g_signal_handler_disconnect(node.object, signal);
++    for (const auto &[source, signal] : node.signals) api().g_signal_handler_disconnect(source, signal);
+     node.signals.clear();
++    if (node.scroll_tick) api().gtk_widget_remove_tick_callback(node.object, node.scroll_tick);
++    node.scroll_tick = 0;
+   }
+   void dispose() noexcept {
+     active.store(false);
+@@ -247,9 +390,9 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+       for (auto &[id, node] : nodes) disconnect(node);
+       for (auto &[id, node] : nodes) if (node.kind == Kind::window)
+         a.gtk_window_destroy(reinterpret_cast<GtkWindow *>(node.object));
+-      for (auto &[id, node] : nodes) a.g_object_unref(node.object);
++      for (auto &[id, node] : nodes) release(node);
+     }
+-    nodes.clear(); events.clear(); snapshots.clear(); event_bytes = snapshot_bytes = text_bytes = 0;
++    nodes.clear(); events.clear(); snapshots.clear(); event_bytes = snapshot_bytes = text_bytes = 0; image_pixels = 0;
+   }
+ };
+ 
+@@ -305,15 +448,17 @@ Result Context::window(const std::string &title, std::int64_t width, std::int64_
+   return success(handle);
+ }
+ 
+-Result Context::widget(const std::string &kind, std::int64_t parent, const std::string &label) {
++Result Context::widget(const std::string &kind, std::int64_t parent, const std::string &supplied) {
+   if (!impl_) return failure("context allocation failed");
+   if (auto result = impl_->check(); !result) return result;
+-  if (!valid_text(label)) return failure(text_error);
++  if (!valid_text(supplied)) return failure(text_error);
++  const std::string label = kind == "text_area" ? normalize_lines(supplied) : supplied;
+   if (label.size() > max_event_text_bytes - impl_->text_bytes) return failure("stored text limit exceeded (16 MiB per context)");
+-  if (kind == "entry" && !entry_text_fits(label)) return failure("entry text exceeds 16384 Unicode characters");
++  if (kind == "entry" && !entry_text_fits(label)) return failure(entry_error);
++  if (kind == "text_area" && !area_text_fits(label)) return failure(area_error);
+   auto *owner = impl_->find(parent);
+   if (!owner) return Impl::bad_handle();
+-  if (!container(owner->kind)) return failure("parent must be a window, row, column, or grid");
++  if (!container(owner->kind)) return failure(parent_error);
+   if (impl_->nodes.size() >= max_widgets) return failure("widget limit exceeded (4096 per context)");
+   Impl::Node node; node.parent = parent; node.window = owner->window; node.text = label;
+   auto &a = api();
+@@ -325,16 +470,59 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+   else if (kind == "button") { node.kind = Kind::button; node.object = a.gtk_button_new_with_label(label.c_str()); }
+   else if (kind == "entry") { node.kind = Kind::entry; node.object = a.gtk_entry_new(); }
+   else if (kind == "checkbox") { node.kind = Kind::checkbox; node.object = a.gtk_check_button_new_with_label(label.c_str()); }
+-  else return failure("widget kind must be column, row, grid, label, button, entry, or checkbox");
++  else if (kind == "text_area") {
++    node.kind = Kind::text_area; node.object = a.gtk_scrolled_window_new();
++    if (node.object) node.view = a.gtk_text_view_new();
++    if (node.view) {
++      auto *frame = reinterpret_cast<GtkScrolledWindow *>(node.object);
++      auto *view = reinterpret_cast<GtkTextView *>(node.view);
++      // Long lines wrap; the external policy stops an unbroken line from
++      // widening the control instead of scrolling inside it.
++      a.gtk_scrolled_window_set_policy(frame, scroll_external, scroll_automatic);
++      a.gtk_scrolled_window_set_has_frame(frame, 1);
++      a.gtk_scrolled_window_set_child(frame, node.view);
++      a.gtk_text_view_set_wrap_mode(view, wrap_word_char);
++      a.gtk_text_view_set_left_margin(view, 6); a.gtk_text_view_set_right_margin(view, 6);
++      a.gtk_text_view_set_top_margin(view, 4); a.gtk_text_view_set_bottom_margin(view, 4);
++      a.gtk_text_view_set_accepts_tab(view, 0); // Tab moves keyboard focus.
++    }
++  } else if (kind == "scroll") {
++    node.kind = Kind::scroll; node.object = a.gtk_scrolled_window_new();
++    if (node.object) node.root = a.gtk_box_new(vertical, 0);
++    if (node.root) {
++      auto *frame = reinterpret_cast<GtkScrolledWindow *>(node.object);
++      a.gtk_scrolled_window_set_policy(frame, scroll_never, scroll_automatic);
++      a.gtk_scrolled_window_set_child(frame, node.root);
++    }
++  } else if (kind == "image") {
++    // GtkPicture asks for a height proportional to whatever width its
++    // container offers. As an overlay it only fills the size chosen here.
++    node.kind = Kind::image; node.object = a.gtk_overlay_new();
++    if (node.object) node.sizer = a.gtk_box_new(vertical, 0);
++    if (node.sizer) {
++      a.gtk_overlay_set_child(reinterpret_cast<GtkOverlay *>(node.object), node.sizer);
++      node.view = a.gtk_picture_new();
++      if (node.view) a.gtk_overlay_add_overlay(reinterpret_cast<GtkOverlay *>(node.object), node.view);
++    }
++  }
++  else return failure(kind_error);
+   if (!node.object) return failure("GTK could not create the widget");
+   a.g_object_ref_sink(node.object);
++  if (((node.kind == Kind::text_area || node.kind == Kind::image) && !node.view) || (node.kind == Kind::scroll && !node.root)) {
++    a.g_object_unref(node.object); return failure("GTK could not create the widget");
++  }
+   const auto handle = fresh_handle();
+   if (!handle) { a.g_object_unref(node.object); return failure("handle space exhausted"); }
+   try {
+     if (node.kind == Kind::entry) {
+       a.gtk_entry_set_max_length(reinterpret_cast<GtkEntry *>(node.object), static_cast<int>(max_entry_characters));
+       a.gtk_editable_set_text(reinterpret_cast<GtkEditable *>(node.object), label.c_str());
++    } else if (node.kind == Kind::text_area) {
++      a.gtk_text_buffer_set_text(Impl::buffer(node), label.c_str(), static_cast<int>(label.size()));
++    } else if (node.kind == Kind::image) {
++      a.gtk_picture_set_alternative_text(reinterpret_cast<GtkPicture *>(node.view), label.c_str());
+     }
++    if (accepts_size_request(node.kind)) Impl::apply_request(node);
+     if (owner->kind == Kind::grid) {
+       // Reuse the first free cell in column zero. A child explicitly placed at
+       // the last row must not make all the empty rows before it unusable, and
+@@ -355,9 +543,16 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+     if (stored.kind == Kind::button) impl_->connect(handle, "clicked", 1);
+     if (stored.kind == Kind::entry) impl_->connect(handle, "changed", 2);
+     if (stored.kind == Kind::checkbox) impl_->connect(handle, "toggled", 3);
++    if (stored.kind == Kind::text_area) {
++      impl_->connect(handle, "changed", 2);
++      stored.signals.reserve(stored.signals.size() + 1);
++      auto *source = Impl::buffer(stored);
++      stored.signals.emplace_back(source, a.g_signal_connect_data(source, "insert-text",
++          reinterpret_cast<Callback>(&Impl::insert_text), nullptr, nullptr, connect_default));
++    }
+     if (owner->kind == Kind::grid)
+       a.gtk_grid_attach(reinterpret_cast<GtkGrid *>(owner->object), stored.object, 0, static_cast<int>(stored.placement.row), 1, 1);
+-    else a.gtk_box_append(reinterpret_cast<GtkBox *>(owner->kind == Kind::window ? owner->root : owner->object), stored.object);
++    else a.gtk_box_append(reinterpret_cast<GtkBox *>(Impl::content(*owner)), stored.object);
+     impl_->text_bytes += label.size();
+   } catch (...) {
+     auto found = impl_->nodes.find(handle);
+@@ -391,13 +586,15 @@ Result Context::grid_attach(std::int64_t grid, std::int64_t child, std::int64_t
+   return success();
+ }
+ 
+-Result Context::set_text(std::int64_t handle, const std::string &text) {
++Result Context::set_text(std::int64_t handle, const std::string &supplied) {
+   if (!impl_) return failure("context allocation failed");
+   if (auto result = impl_->check(); !result) return result;
+-  if (!valid_text(text)) return failure(text_error);
++  if (!valid_text(supplied)) return failure(text_error);
+   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
++  const std::string text = node->kind == Kind::text_area ? normalize_lines(supplied) : supplied;
+   if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
+-  if (node->kind == Kind::entry && !entry_text_fits(text)) return failure("entry text exceeds 16384 Unicode characters");
++  if (node->kind == Kind::entry && !entry_text_fits(text)) return failure(entry_error);
++  if (node->kind == Kind::text_area && !area_text_fits(text)) return failure(area_error);
+   if (text.size() > max_event_text_bytes - (impl_->text_bytes - node->text.size())) return failure("stored text limit exceeded (16 MiB per context)");
+   // Allocate before touching GTK, keeping the operation unchanged on failure.
+   std::string copy = text;
+@@ -409,6 +606,10 @@ Result Context::set_text(std::int64_t handle, const std::string &text) {
+   case Kind::button: a.gtk_button_set_label(reinterpret_cast<GtkButton *>(node->object), copy.c_str()); break;
+   case Kind::entry: a.gtk_editable_set_text(reinterpret_cast<GtkEditable *>(node->object), copy.c_str()); break;
+   case Kind::checkbox: a.gtk_check_button_set_label(reinterpret_cast<GtkCheckButton *>(node->object), copy.c_str()); break;
++  case Kind::text_area:
++    a.gtk_text_buffer_set_text(Impl::buffer(*node), copy.c_str(), static_cast<int>(copy.size())); break;
++  case Kind::image:
++    a.gtk_picture_set_alternative_text(reinterpret_cast<GtkPicture *>(node->view), copy.c_str()); break;
+   default: break;
+   }
+   --node->suppress;
+@@ -421,6 +622,12 @@ Result Context::read_text(std::int64_t handle) {
+   if (auto result = impl_->check(); !result) return result;
+   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
+   if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
++  if (node->kind == Kind::text_area) {
++    Result area;
++    if (!Impl::area_text(*node, area.text)) return failure("GTK returned invalid text");
++    if (!valid_text(area.text)) return failure(text_error);
++    return area;
++  }
+   const char *text = node->kind == Kind::entry
+       ? api().gtk_editable_get_text(reinterpret_cast<GtkEditable *>(node->object)) : node->text.c_str();
+   if (!text) return failure("GTK returned invalid text");
+@@ -429,28 +636,65 @@ Result Context::read_text(std::int64_t handle) {
+   return result;
+ }
+ 
++Result Context::set_image(std::int64_t handle, const std::string &path) {
++  if (!impl_) return failure("context allocation failed");
++  if (auto result = impl_->check(); !result) return result;
++  auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
++  if (node->kind != Kind::image) return failure("set_image requires an image");
++  auto &a = api();
++  if (!a.gdk_texture_new_from_bytes) return failure("images require GTK 4.6 or newer");
++  ImageFile file;
++  try { if (auto result = read_image(path, file); !result) return result; }
++  catch (...) { return failure("image allocation failed"); }
++  const auto retained = impl_->image_pixels - node->image_width * node->image_height;
++  if (file.width * file.height > max_context_image_pixels - retained) return failure(image_budget_error);
++  auto *bytes = a.g_bytes_new(file.bytes.data(), file.bytes.size());
++  auto *texture = a.gdk_texture_new_from_bytes(bytes, nullptr);
++  a.g_bytes_unref(bytes);
++  if (!texture) return failure("image file could not be decoded");
++  if (node->texture) a.g_object_unref(node->texture);
++  node->texture = texture;
++  a.gtk_picture_set_paintable(reinterpret_cast<GtkPicture *>(node->view), static_cast<GdkPaintable *>(texture));
++  node->image_width = file.width; node->image_height = file.height;
++  impl_->image_pixels = retained + file.width * file.height;
++  Impl::apply_request(*node);
++  return success();
++}
++
+ Result Context::set_number(std::int64_t handle, const std::string &property, std::int64_t value) {
+   if (!impl_) return failure("context allocation failed");
+   if (auto result = impl_->check(); !result) return result;
+   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
+   if (property == "focus") {
+     if (value != 1) return failure("focus accepts only 1 to request keyboard focus");
+-    return api().gtk_widget_grab_focus(node->object) ? success() : failure("widget cannot receive keyboard focus");
++    if (node->kind == Kind::scroll || node->kind == Kind::image) return failure("widget cannot receive keyboard focus");
++    return api().gtk_widget_grab_focus(node->view ? node->view : node->object) ? success() : failure("widget cannot receive keyboard focus");
+   }
+   const bool flag = property == "visible" || property == "sensitive" || property == "hexpand" || property == "vexpand" || property == "checked";
+   const bool margin = property == "margin" || property == "margin_start" || property == "margin_end" || property == "margin_top" || property == "margin_bottom";
+   const bool size = property == "width" || property == "height";
+-  if (!flag && !margin && !size && property != "spacing") return failure("unknown or read-only numeric property");
++  const bool request = property == "request_width" || property == "request_height";
++  if (!flag && !margin && !size && !request && property != "spacing" && property != "scroll_y")
++    return failure("unknown or read-only numeric property");
++  if (request && !accepts_size_request(node->kind)) return failure(request_error);
++  if (request && (value < 0 || value > 16384)) return failure("requested width and height must be between 0 and 16384");
++  if (property == "scroll_y") {
++    if (node->kind != Kind::scroll) return failure(scroll_error);
++    if (value < 0 || value > std::numeric_limits<std::int32_t>::max()) return failure("scroll position must be between 0 and 2147483647");
++    impl_->scroll_to(handle, *node, value);
++    return success();
++  }
+   if (flag && value != 0 && value != 1) return failure("flag properties require exactly 0 or 1");
+   if ((margin || property == "spacing") && (value < 0 || value > 4096)) return failure("margins and spacing must be between 0 and 4096");
+   if (size && (node->kind != Kind::window || value < 1 || value > 16384)) return failure("width and height are window properties between 1 and 16384");
+   if (property == "checked" && node->kind != Kind::checkbox) return failure("checked requires a checkbox");
+-  if (property == "spacing" && !container(node->kind)) return failure("spacing requires a window, row, column, or grid");
++  if (property == "spacing" && !container(node->kind)) return failure(spacing_error);
+   node->properties[property] = value;
+   if (property == "margin")
+     for (const auto *side : {"margin_start", "margin_end", "margin_top", "margin_bottom"}) node->properties[side] = value;
+   auto &a = api(); const int number = static_cast<int>(value);
+-  if (property == "visible") {
++  if (request) Impl::apply_request(*node);
++  else if (property == "visible") {
+     if (value && node->kind == Kind::window) a.gtk_window_present(reinterpret_cast<GtkWindow *>(node->object));
+     else a.gtk_widget_set_visible(node->object, number);
+   } else if (property == "sensitive") a.gtk_widget_set_sensitive(node->object, number);
+@@ -464,7 +708,7 @@ Result Context::set_number(std::int64_t handle, const std::string &property, std
+     if (node->kind == Kind::grid) {
+       a.gtk_grid_set_row_spacing(reinterpret_cast<GtkGrid *>(node->object), static_cast<unsigned>(number));
+       a.gtk_grid_set_column_spacing(reinterpret_cast<GtkGrid *>(node->object), static_cast<unsigned>(number));
+-    } else a.gtk_box_set_spacing(reinterpret_cast<GtkBox *>(node->kind == Kind::window ? node->root : node->object), number);
++    } else a.gtk_box_set_spacing(reinterpret_cast<GtkBox *>(Impl::content(*node)), number);
+   } else if (size) a.gtk_window_set_default_size(reinterpret_cast<GtkWindow *>(node->object),
+       static_cast<int>(node->properties.at("width")), static_cast<int>(node->properties.at("height")));
+   else if (margin) {
+@@ -500,8 +744,20 @@ Result Context::read_number(std::int64_t handle, const std::string &property) {
+     if (node->kind == Kind::window && !a.gtk_widget_get_realized(node->object)) return success(node->properties.at(property));
+     return success(property == "width" ? a.gtk_widget_get_width(node->object) : a.gtk_widget_get_height(node->object));
+   }
+-  if (property == "spacing" && !container(node->kind)) return failure("spacing requires a window, row, column, or grid");
+-  if (property != "spacing" && property != "hexpand" && property != "vexpand" && property != "margin" &&
++  if (property == "spacing" && !container(node->kind)) return failure(spacing_error);
++  if (property == "scroll_y" || property == "scroll_max") {
++    if (node->kind != Kind::scroll) return failure(scroll_error);
++    auto *range = Impl::scrolling(*node);
++    const auto limit = std::max(0.0, a.gtk_adjustment_get_upper(range) - a.gtk_adjustment_get_page_size(range));
++    return success(std::llround(property == "scroll_max" ? limit : std::min(limit, a.gtk_adjustment_get_value(range))));
++  }
++  if (property == "image_width" || property == "image_height") {
++    if (node->kind != Kind::image) return failure("image dimensions require an image");
++    return success(property == "image_width" ? node->image_width : node->image_height);
++  }
++  const bool request = property == "request_width" || property == "request_height";
++  if (request && !accepts_size_request(node->kind)) return failure(request_error);
++  if (!request && property != "spacing" && property != "hexpand" && property != "vexpand" && property != "margin" &&
+       property != "margin_start" && property != "margin_end" && property != "margin_top" && property != "margin_bottom")
+     return failure("unknown numeric property");
+   auto found = node->properties.find(property);
+@@ -600,14 +856,13 @@ Result Context::destroy_widget(std::int64_t handle) {
+   if (parent->kind == Kind::grid)
+     a.gtk_grid_remove(reinterpret_cast<GtkGrid *>(parent->object), node->object);
+   else
+-    a.gtk_box_remove(reinterpret_cast<GtkBox *>(parent->kind == Kind::window ? parent->root : parent->object), node->object);
++    a.gtk_box_remove(reinterpret_cast<GtkBox *>(Impl::content(*parent)), node->object);
+   // Each registered node owns a reference independent of the parent tree.
+   // Disconnect first, detach only the subtree root, then release leaves before
+   // parents so no callback can observe a partially invalidated subtree.
+   for (auto it = removed.rbegin(); it != removed.rend(); ++it) {
+     auto found = impl_->nodes.find(*it);
+-    impl_->text_bytes -= found->second.text.size();
+-    a.g_object_unref(found->second.object);
++    impl_->release(found->second);
+     impl_->nodes.erase(found);
+   }
+   const auto targeted = [&](std::int64_t target) { return std::binary_search(removed.begin(), removed.end(), target); };
+@@ -630,8 +885,7 @@ Result Context::close(std::int64_t window) {
+   api().gtk_window_destroy(reinterpret_cast<GtkWindow *>(node->object));
+   for (auto it = impl_->nodes.begin(); it != impl_->nodes.end();) {
+     if (it->second.window != window) { ++it; continue; }
+-    impl_->text_bytes -= it->second.text.size();
+-    api().g_object_unref(it->second.object); it = impl_->nodes.erase(it);
++    impl_->release(it->second); it = impl_->nodes.erase(it);
+   }
+   for (auto it = impl_->events.begin(); it != impl_->events.end();) {
+     if (it->window != window) { ++it; continue; }
+diff --git a/nilcompiler/src/ui_runtime.hpp b/nilcompiler/src/ui_runtime.hpp
+index 2e46e15..2a81b74 100644
+--- a/nilcompiler/src/ui_runtime.hpp
++++ b/nilcompiler/src/ui_runtime.hpp
+@@ -36,16 +36,22 @@ public:
+   // Creates a real window with an automatic vertical root box. Explicit
+   // present is set_number(window, "visible", 1); creation remains hidden.
+   Result window(const std::string &title, std::int64_t width, std::int64_t height);
+-  // kind: column, row, grid, label, button, entry, checkbox. Parent must be a
+-  // window/container in this context. Grid children initially occupy successive
++  // kind: column, row, grid, label, button, entry, checkbox, text_area,
++  // scroll, image. Parent must be a window/container in this context. A scroll
++  // area is a container: its children form a column that scrolls vertically.
++  // An image's label is its accessible description; set_image supplies pixels. Grid children initially occupy successive
+   // rows; grid_attach repositions an existing child of that exact grid.
+   // Text is at most 1 MiB per value and 16 MiB of stored labels per context;
+-  // single-line entries accept at most 16384 Unicode scalar values.
++  // single-line entries accept at most 16384 Unicode scalar values and
++  // multi-line text areas at most 262144. Text areas use "\n" line endings.
+   Result widget(const std::string &kind, std::int64_t parent, const std::string &label);
+   Result grid_attach(std::int64_t grid, std::int64_t child, std::int64_t column,
+                      std::int64_t row, std::int64_t column_span, std::int64_t row_span);
+   Result set_text(std::int64_t handle, const std::string &text);
+   Result read_text(std::int64_t handle);
++  // Loads a PNG or JPEG file into an image widget. The file is at most 32 MiB
++  // and its sides at most 8192 pixels. Failure keeps the previous picture.
++  Result set_image(std::int64_t handle, const std::string &path);
+   // Setter flags require exactly 0/1: visible, sensitive, hexpand, vexpand,
+   // checked (checkbox only). focus accepts only 1 and requests keyboard focus.
+   // Bounds: spacing/margin/margin_start/margin_end/
+@@ -54,7 +60,12 @@ public:
+   // (allocated widget size, or requested window size before realization).
+   // effective_visible/effective_sensitive include ancestor flags. focus reads
+   // the window's focus target, including a compound widget's internal child.
+-  // kind codes: window=0,column=1,row=2,grid=3,label=4,button=5,entry=6,checkbox=7.
++  // request_width/request_height 0..16384 (text area, scroll area and image;
++  // 0 restores the default). scroll_y sets a scroll area's offset in pixels and
++  // is limited to the content once it is laid out; scroll_max reads the limit.
++  // image_width/image_height read the loaded picture's pixels, or 0.
++  // kind codes: window=0,column=1,row=2,grid=3,label=4,button=5,entry=6,
++  // checkbox=7,text_area=8,scroll=9,image=10.
+   Result set_number(std::int64_t handle, const std::string &property, std::int64_t value);
+   Result read_number(std::int64_t handle, const std::string &property);
+   // Button/checkbox activation uses the platform's actual control activation path.
+@@ -63,8 +74,9 @@ public:
+   // event for this window. number==0 means no event, solely in this private ABI.
+   Result poll(std::int64_t window);
+   // Immutable snapshot fields: kind, target, window, checked. Event kinds:
+-  // 1 button activation; 2 entry changed; 3 checkbox toggled; 4 close requested.
++  // 1 button activation; 2 entry or text area changed; 3 checkbox toggled; 4 close requested.
+   // Programmatic set_text/set_number(checked) suppress change notifications.
++  // Consecutive unread changes of one text area are delivered as the last one.
+   Result event_number(std::int64_t snapshot, const std::string &field);
+   Result event_text(std::int64_t snapshot);
+   Result release_event(std::int64_t snapshot);
+diff --git a/nilcompiler/src/ui_runtime_appkit.mm b/nilcompiler/src/ui_runtime_appkit.mm
+index dd9179f..0ec8a51 100644
+--- a/nilcompiler/src/ui_runtime_appkit.mm
++++ b/nilcompiler/src/ui_runtime_appkit.mm
+@@ -17,6 +17,7 @@
+ // and this file owns the layout pass, exactly as the Win32 provider does.
+ #include "ui_runtime.hpp"
+ #include "ui_runtime_shared.hpp"
++#include "ui_image.hpp"
+ #include "ui_layout.hpp"
+ 
+ #include <algorithm>
+@@ -66,6 +67,18 @@ bool valid_entry(NSString *value) {
+   return from_ns(value, text) && valid_text(text) && entry_text_fits(text);
+ }
+ 
++// Whether an edit keeps a text area within the contract. A string never has
++// more Unicode scalar values than UTF-16 units, so ordinary edits need no copy.
++bool valid_area_edit(NSString *current, NSRange range, NSString *replacement) {
++  if (!replacement) return true; // Attribute change only.
++  std::string added;
++  if (!from_ns(replacement, added) || !valid_text(added)) return false;
++  if (current.length - range.length + replacement.length <= max_area_characters) return true;
++  std::string result;
++  return from_ns([current stringByReplacingCharactersInRange:range withString:replacement], result) &&
++         area_text_fits(result);
++}
++
+ // A window server session is required before any window is created, so the
+ // failure names the cause instead of surfacing a late AppKit error.
+ bool window_server_available() {
+@@ -90,6 +103,18 @@ Platform &platform() { static Platform *value = new Platform; return *value; }
+ - (BOOL)isFlipped { return YES; }
+ @end
+ 
++// Each text area owns its undo history. The window's shared one would keep
++// ranges of a document that set_text has since replaced.
++@interface NyUiTextView : NSTextView
++@property(nonatomic, strong) NSUndoManager *history;
++@end
++@implementation NyUiTextView
++- (NSUndoManager *)undoManager {
++  if (!self.history) self.history = [[NSUndoManager alloc] init];
++  return self.history;
++}
++@end
++
+ // Validate edits before the field editor commits them, including paste and
+ // replacements in the middle of a string. NSString.length counts UTF-16 code
+ // units; the common validator counts the contract's Unicode scalar values.
+@@ -115,7 +140,7 @@ Platform &platform() { static Platform *value = new Platform; return *value; }
+ // Context; a block carries that access, where naming the type here could not.
+ typedef void (^NyUiDeliver)(id sender, long long kind);
+ 
+-@interface NyUiTarget : NSObject <NSWindowDelegate, NSTextFieldDelegate>
++@interface NyUiTarget : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate>
+ @property(nonatomic, copy) NyUiDeliver deliver;
+ @property(nonatomic, copy) void (^relayout)(NSWindow *);
+ - (void)buttonAction:(id)sender;
+@@ -128,6 +153,18 @@ typedef void (^NyUiDeliver)(id sender, long long kind);
+ - (void)controlTextDidChange:(NSNotification *)notification {
+   if (self.deliver) self.deliver(notification.object, 2);
+ }
++- (void)textDidChange:(NSNotification *)notification {
++  if (self.deliver) self.deliver(notification.object, 2);
++}
++- (BOOL)textView:(NSTextView *)view shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)replacement {
++  return ny::ui::valid_area_edit(view.string, range, replacement);
++}
++- (BOOL)textView:(NSTextView *)view doCommandBySelector:(SEL)command {
++  // Tab moves keyboard focus, as it does from every other control.
++  if (command == @selector(insertTab:)) { [view.window selectNextKeyView:nil]; return YES; }
++  if (command == @selector(insertBacktab:)) { [view.window selectPreviousKeyView:nil]; return YES; }
++  return NO;
++}
+ - (BOOL)windowShouldClose:(NSWindow *)sender {
+   if (self.deliver) self.deliver(sender, 4);
+   // Matrix decides when to close; AppKit must not destroy a live handle.
+@@ -145,7 +182,11 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+     Kind kind = Kind::window;
+     NSWindow *window_object = nil; // Windows only.
+     NSView *view = nil;            // Every node, including a window's root.
++    NSView *content = nil;         // A scroll area's document view, which holds its children.
++    NSTextView *text_view = nil;   // A text area's editor inside its scroll view.
+     std::int64_t parent = 0, window = 0;
++    std::int64_t image_width = 0, image_height = 0;
++    std::int64_t scroll_max = 0;
+     std::string text;
+     std::map<std::string, std::int64_t> properties;
+     Placement placement;
+@@ -159,6 +200,7 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+   std::deque<Event> events;
+   std::map<std::int64_t, Event> snapshots;
+   std::size_t event_bytes = 0, snapshot_bytes = 0, text_bytes = 0;
++  std::int64_t image_pixels = 0;
+   std::atomic<bool> active{true};
+   bool tearing_down = false;
+   NyUiTarget *target = nil;
+@@ -258,9 +300,36 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+       if (!enabled && focused(node)) {
+         if (auto *top = find(window)) [top->window_object makeFirstResponder:nil];
+       }
+-      ((NSControl *)node.view).enabled = enabled ? YES : NO;
++      set_enabled(node, enabled);
++    }
++  }
++  static void set_enabled(const Node &node, bool enabled) {
++    if (node.kind == Kind::text_area) {
++      node.text_view.editable = enabled ? YES : NO;
++      node.text_view.selectable = enabled ? YES : NO;
++      node.text_view.textColor = enabled ? NSColor.textColor : NSColor.disabledControlTextColor;
++    } else ((NSControl *)node.view).enabled = enabled ? YES : NO;
++  }
++  std::int64_t scroll_position(const Node &node) const {
++    const auto offset = std::llround(((NSScrollView *)node.view).contentView.bounds.origin.y);
++    // Elastic scrolling briefly leaves the content's range.
++    return std::max<std::int64_t>(0, std::min<std::int64_t>(offset, node.scroll_max));
++  }
++  void scroll_to(Node &node, std::int64_t offset) {
++    @autoreleasepool {
++      NSScrollView *area = (NSScrollView *)node.view;
++      [area.contentView scrollToPoint:NSMakePoint(0, static_cast<CGFloat>(std::min(offset, node.scroll_max)))];
++      [area reflectScrolledClipView:area.contentView];
+     }
+   }
++  // Drops a node's accounting, handle lookups and views.
++  void release(Node &node) {
++    handles.erase((__bridge void *)node.view);
++    if (node.text_view) { node.text_view.delegate = nil; handles.erase((__bridge void *)node.text_view); }
++    text_bytes -= node.text.size();
++    image_pixels -= node.image_width * node.image_height;
++    node.view = nil; node.content = nil; node.text_view = nil;
++  }
+   bool effective_visible(const Node &node) {
+     for (const Node *current = &node;;) {
+       const auto found = current->properties.find("visible");
+@@ -287,13 +356,21 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+       if (kind != 4 && !effective_sensitive(*node)) return;
+       Event event{kind, handle, node->window, 0, {}};
+       if (kind == 2) {
+-        auto *field = ((NSTextField *)node->view);
+-        if (!from_ns(field.stringValue, event.text)) { mark_failure(); return; }
++        NSString *value = node->kind == Kind::text_area ? node->text_view.string
++                                                        : ((NSTextField *)node->view).stringValue;
++        if (!from_ns(value, event.text)) { mark_failure(); return; }
++        if (node->kind == Kind::text_area) event.text = normalize_lines(event.text);
+         if (!valid_text(event.text)) { mark_failure(); return; }
+       } else if (kind == 3) {
+         auto *button = ((NSButton *)node->view);
+         event.checked = button.state == NSControlStateValueOn ? 1 : 0;
+       }
++      // Each change carries the whole text. Keep only the last of an unread run
++      // so typing in a long document cannot exhaust the event text budget.
++      if (kind == 2 && node->kind == Kind::text_area && !events.empty() &&
++          events.back().kind == 2 && events.back().target == handle) {
++        event_bytes -= events.back().text.size(); events.pop_back();
++      }
+       if (events.size() >= max_events || event.text.size() > max_event_text_bytes - event_bytes) {
+         mark_failure(); return;
+       }
+@@ -312,6 +389,12 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+   std::map<std::int64_t, std::vector<std::int64_t>> layout_children_cache;
+   std::map<std::int64_t, std::pair<bool, bool>> layout_expansion_cache;
+   std::map<std::int64_t, NSSize> layout_natural_cache;
++  std::map<std::int64_t, NSSize> layout_content_cache; // Scroll areas only.
++  // Overlay scrollers float above the content; legacy ones take space.
++  static CGFloat scroller_width(const Node &node) {
++    return ((NSScrollView *)node.view).scrollerStyle == NSScrollerStyleLegacy
++        ? std::ceil([NSScroller scrollerWidthForControlSize:NSControlSizeRegular scrollerStyle:NSScrollerStyleLegacy]) : 0;
++  }
+   bool layout_visible(const Node &node) const {
+     const auto value = node.properties.find("visible");
+     return value == node.properties.end() || value->second != 0;
+@@ -326,6 +409,10 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+     const auto found = layout_expansion_cache.find(id);
+     return found != layout_expansion_cache.end() && (axis[0] == 'h' ? found->second.first : found->second.second);
+   }
++  static std::int64_t requested(const Node &node, const char *name, std::int64_t fallback = 0) {
++    const auto found = node.properties.find(name);
++    return found == node.properties.end() || !found->second ? fallback : found->second;
++  }
+   std::int64_t property(const Node &node, const char *name, std::int64_t fallback = 0) {
+     auto found = node.properties.find(name);
+     if (found != node.properties.end()) return found->second;
+@@ -350,6 +437,16 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+       size.height += control_padding;
+       break;
+     }
++    case Kind::text_area:
++      size = NSMakeSize(requested(*node, "request_width", default_area_width),
++                        requested(*node, "request_height", default_area_height));
++      break;
++    case Kind::image: {
++      const auto extent = image_extent(node->image_width, node->image_height,
++                                       requested(*node, "request_width"), requested(*node, "request_height"));
++      size = NSMakeSize(extent.width, extent.height);
++      break;
++    }
+     default: {
+       const auto kids = layout_children(handle);
+       const auto spacing = static_cast<CGFloat>(property(*node, "spacing"));
+@@ -377,6 +474,11 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+           if (vertical) size.height += gaps; else size.width += gaps;
+         }
+       }
++      if (node->kind == Kind::scroll) {
++        layout_content_cache.emplace(handle, size);
++        size.width = std::max<CGFloat>(size.width + scroller_width(*node), requested(*node, "request_width"));
++        size.height = requested(*node, "request_height", default_scroll_height);
++      }
+       break;
+     }
+     }
+@@ -420,6 +522,17 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+       inner.size.height -= property(*node, "margin_top") + property(*node, "margin_bottom");
+       [node->view setFrame:NSMakeRect(0, 0, area.size.width, area.size.height)];
+     }
++    if (node->kind == Kind::scroll) {
++      const auto content = layout_content_cache.find(handle);
++      const CGFloat height = layout::native_extent(static_cast<layout::Pixel>(
++          content == layout_content_cache.end() ? 0 : std::ceil(content->second.height)));
++      const auto offset = scroll_position(*node);
++      node->scroll_max = static_cast<std::int64_t>(std::max<CGFloat>(0, height - inner.size.height));
++      if (node->scroll_max) inner.size.width = std::max<CGFloat>(0, inner.size.width - scroller_width(*node));
++      inner.size.height = std::max(inner.size.height, height);
++      [node->content setFrame:inner];
++      scroll_to(*node, offset);
++    }
+     if (inner.size.width < 0) inner.size.width = 0;
+     if (inner.size.height < 0) inner.size.height = 0;
+ 
+@@ -479,7 +592,7 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+     }
+   }
+   void measure_layout(std::int64_t window) {
+-    layout_children_cache.clear(); layout_expansion_cache.clear(); layout_natural_cache.clear();
++    layout_children_cache.clear(); layout_expansion_cache.clear(); layout_natural_cache.clear(); layout_content_cache.clear();
+     for (const auto &[id, node] : nodes)
+       if (node.window == window && node.parent && layout_visible(node)) layout_children_cache[node.parent].push_back(id);
+     // Handles increase at creation and a parent must already exist. Reverse
+@@ -543,12 +656,12 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+           [entry.second.window_object close];
+           entry.second.window_object = nil;
+         }
+-      for (auto &entry : nodes) entry.second.view = nil;
++      for (auto &entry : nodes) release(entry.second);
+     }
+     if (target) { target.deliver = nil; target = nil; }
+     nodes.clear(); handles.clear();
+     events.clear(); snapshots.clear();
+-    event_bytes = snapshot_bytes = text_bytes = 0;
++    event_bytes = snapshot_bytes = text_bytes = 0; image_pixels = 0;
+     tearing_down = false;
+   }
+ };
+@@ -626,15 +739,17 @@ Result Context::window(const std::string &title, std::int64_t width, std::int64_
+   return success(handle);
+ }
+ 
+-Result Context::widget(const std::string &kind, std::int64_t parent, const std::string &label) {
++Result Context::widget(const std::string &kind, std::int64_t parent, const std::string &supplied) {
+   if (!impl_) return failure("context allocation failed");
+   if (auto result = impl_->check(); !result) return result;
+-  if (!valid_text(label)) return failure(text_error);
++  if (!valid_text(supplied)) return failure(text_error);
++  const std::string label = kind == "text_area" ? normalize_lines(supplied) : supplied;
+   if (label.size() > max_event_text_bytes - impl_->text_bytes) return failure("stored text limit exceeded (16 MiB per context)");
+-  if (kind == "entry" && !entry_text_fits(label)) return failure("entry text exceeds 16384 Unicode characters");
++  if (kind == "entry" && !entry_text_fits(label)) return failure(entry_error);
++  if (kind == "text_area" && !area_text_fits(label)) return failure(area_error);
+   auto *owner = impl_->find(parent);
+   if (!owner) return Impl::bad_handle();
+-  if (!container(owner->kind)) return failure("parent must be a window, row, column, or grid");
++  if (!container(owner->kind)) return failure(parent_error);
+   if (impl_->nodes.size() >= max_widgets) return failure("widget limit exceeded (4096 per context)");
+ 
+   const auto handle = fresh_handle();
+@@ -680,7 +795,43 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+       button.target = impl_->target;
+       button.action = @selector(checkAction:);
+       node.view = button;
+-    } else return failure("widget kind must be column, row, grid, label, button, entry, or checkbox");
++    } else if (kind == "text_area") {
++      node.kind = Kind::text_area;
++      NSScrollView *area = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, default_area_width, default_area_height)];
++      area.hasVerticalScroller = YES; area.autohidesScrollers = YES; area.borderType = NSBezelBorder;
++      const NSSize visible = area.contentSize;
++      NSTextView *editor = [[NyUiTextView alloc] initWithFrame:NSMakeRect(0, 0, visible.width, visible.height)];
++      editor.minSize = NSMakeSize(0, visible.height);
++      editor.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
++      editor.verticallyResizable = YES; editor.horizontallyResizable = NO;
++      editor.autoresizingMask = NSViewWidthSizable;
++      editor.textContainer.widthTracksTextView = YES;
++      // Plain text exactly as typed: no styling and no silent substitutions.
++      editor.richText = NO; editor.importsGraphics = NO; editor.allowsUndo = YES;
++      editor.automaticQuoteSubstitutionEnabled = NO; editor.automaticDashSubstitutionEnabled = NO;
++      editor.automaticTextReplacementEnabled = NO;
++      editor.font = [NSFont systemFontOfSize:[NSFont systemFontSize]];
++      editor.string = text;
++      editor.delegate = impl_->target;
++      area.documentView = editor;
++      node.view = area; node.text_view = editor;
++    } else if (kind == "scroll") {
++      node.kind = Kind::scroll;
++      NSScrollView *area = [[NSScrollView alloc] initWithFrame:NSZeroRect];
++      area.hasVerticalScroller = YES; area.autohidesScrollers = YES;
++      area.borderType = NSNoBorder; area.drawsBackground = NO;
++      NyUiContainer *content = [[NyUiContainer alloc] initWithFrame:NSZeroRect];
++      area.documentView = content;
++      node.view = area; node.content = content;
++    } else if (kind == "image") {
++      node.kind = Kind::image;
++      NSImageView *picture = [[NSImageView alloc] initWithFrame:NSZeroRect];
++      picture.editable = NO;
++      picture.imageAlignment = NSImageAlignCenter;
++      picture.imageScaling = NSImageScaleProportionallyUpOrDown;
++      picture.accessibilityLabel = text;
++      node.view = picture;
++    } else return failure(kind_error);
+     if (!node.view) return failure("AppKit could not create the widget");
+ 
+     if (owner->kind == Kind::grid) {
+@@ -696,13 +847,15 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+       if (node.placement.row > 65535) return failure("grid row limit exceeded");
+     }
+     NSView *view = node.view;
++    NSTextView *editor = node.text_view;
+     try {
+-      [owner->view addSubview:view];
++      [(owner->content ?: owner->view) addSubview:view];
+       impl_->nodes.emplace(handle, std::move(node));
+       impl_->handles.emplace((__bridge void *)view, handle);
++      if (editor) impl_->handles.emplace((__bridge void *)editor, handle);
+       auto &inserted = impl_->nodes.at(handle);
+       if (!container(inserted.kind))
+-        ((NSControl *)view).enabled = impl_->effective_sensitive(inserted) ? YES : NO;
++        Impl::set_enabled(inserted, impl_->effective_sensitive(inserted));
+       impl_->text_bytes += label.size();
+       impl_->relayout(impl_->nodes.at(handle).window);
+     } catch (...) {
+@@ -710,6 +863,7 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+       auto found = impl_->nodes.find(handle);
+       if (found != impl_->nodes.end()) {
+         impl_->handles.erase((__bridge void *)view);
++        if (editor) impl_->handles.erase((__bridge void *)editor);
+         impl_->nodes.erase(found);
+       }
+       return failure("widget allocation failed");
+@@ -738,13 +892,15 @@ Result Context::grid_attach(std::int64_t grid, std::int64_t child, std::int64_t
+   return success();
+ }
+ 
+-Result Context::set_text(std::int64_t handle, const std::string &text) {
++Result Context::set_text(std::int64_t handle, const std::string &supplied) {
+   if (!impl_) return failure("context allocation failed");
+   if (auto result = impl_->check(); !result) return result;
+-  if (!valid_text(text)) return failure(text_error);
++  if (!valid_text(supplied)) return failure(text_error);
+   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
++  const std::string text = node->kind == Kind::text_area ? normalize_lines(supplied) : supplied;
+   if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
+-  if (node->kind == Kind::entry && !entry_text_fits(text)) return failure("entry text exceeds 16384 Unicode characters");
++  if (node->kind == Kind::entry && !entry_text_fits(text)) return failure(entry_error);
++  if (node->kind == Kind::text_area && !area_text_fits(text)) return failure(area_error);
+   if (text.size() > max_event_text_bytes - (impl_->text_bytes - node->text.size())) return failure("stored text limit exceeded (16 MiB per context)");
+   std::string copy = text;
+   @autoreleasepool {
+@@ -757,6 +913,11 @@ Result Context::set_text(std::int64_t handle, const std::string &text) {
+     case Kind::entry: ((NSTextField *)node->view).stringValue = value; break;
+     case Kind::button:
+     case Kind::checkbox: ((NSButton *)node->view).title = value; break;
++    case Kind::text_area:
++      node->text_view.string = value;
++      [node->text_view.undoManager removeAllActions];
++      break;
++    case Kind::image: ((NSImageView *)node->view).accessibilityLabel = value; break;
+     default: break;
+     }
+     --node->suppress;
+@@ -777,36 +938,78 @@ Result Context::read_text(std::int64_t handle) {
+     if (node->kind == Kind::entry) {
+       if (!from_ns(((NSTextField *)node->view).stringValue, result.text))
+         return failure("AppKit returned invalid text");
++    } else if (node->kind == Kind::text_area) {
++      if (!from_ns(node->text_view.string, result.text)) return failure("AppKit returned invalid text");
++      result.text = normalize_lines(result.text);
+     } else result.text = node->text;
+   }
+   if (!valid_text(result.text)) return failure(text_error);
+   return result;
+ }
+ 
++Result Context::set_image(std::int64_t handle, const std::string &path) {
++  if (!impl_) return failure("context allocation failed");
++  if (auto result = impl_->check(); !result) return result;
++  auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
++  if (node->kind != Kind::image) return failure("set_image requires an image");
++  ImageFile file;
++  try { if (auto result = read_image(path, file); !result) return result; }
++  catch (...) { return failure("image allocation failed"); }
++  const auto retained = impl_->image_pixels - node->image_width * node->image_height;
++  if (file.width * file.height > max_context_image_pixels - retained) return failure(image_budget_error);
++  @autoreleasepool {
++    NSData *data = [NSData dataWithBytes:file.bytes.data() length:static_cast<NSUInteger>(file.bytes.size())];
++    NSBitmapImageRep *pixels = data ? [[NSBitmapImageRep alloc] initWithData:data] : nil;
++    if (!pixels || pixels.pixelsWide != file.width || pixels.pixelsHigh != file.height || !pixels.CGImage)
++      return failure("image file could not be decoded");
++    // Layout uses pixels; ignore the resolution recorded in the file.
++    const NSSize size = NSMakeSize(static_cast<CGFloat>(file.width), static_cast<CGFloat>(file.height));
++    pixels.size = size;
++    NSImage *image = [[NSImage alloc] initWithSize:size];
++    [image addRepresentation:pixels];
++    ((NSImageView *)node->view).image = image;
++  }
++  node->image_width = file.width; node->image_height = file.height;
++  impl_->image_pixels = retained + file.width * file.height;
++  impl_->relayout(node->window);
++  return success();
++}
++
+ Result Context::set_number(std::int64_t handle, const std::string &property, std::int64_t value) {
+   if (!impl_) return failure("context allocation failed");
+   if (auto result = impl_->check(); !result) return result;
+   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
+   if (property == "focus") {
+     if (value != 1) return failure("focus accepts only 1 to request keyboard focus");
+-    if (node->kind != Kind::button && node->kind != Kind::entry && node->kind != Kind::checkbox)
++    if (node->kind != Kind::button && node->kind != Kind::entry && node->kind != Kind::checkbox &&
++        node->kind != Kind::text_area)
+       return failure("widget cannot receive keyboard focus");
+     if (!impl_->effective_sensitive(*node)) return failure("widget cannot receive keyboard focus");
+     auto *window = impl_->find(node->window);
+     if (!window || !window->window_object) return failure("widget cannot receive keyboard focus");
+-    if (![window->window_object makeFirstResponder:node->view])
++    if (![window->window_object makeFirstResponder:(node->text_view ?: node->view)])
+       return failure("widget could not receive keyboard focus");
+     return success();
+   }
+   const bool flag = property == "visible" || property == "sensitive" || property == "hexpand" || property == "vexpand" || property == "checked";
+   const bool margin = property == "margin" || property == "margin_start" || property == "margin_end" || property == "margin_top" || property == "margin_bottom";
+   const bool size = property == "width" || property == "height";
+-  if (!flag && !margin && !size && property != "spacing") return failure("unknown or read-only numeric property");
++  const bool request = property == "request_width" || property == "request_height";
++  if (!flag && !margin && !size && !request && property != "spacing" && property != "scroll_y")
++    return failure("unknown or read-only numeric property");
++  if (request && !accepts_size_request(node->kind)) return failure(request_error);
++  if (request && (value < 0 || value > 16384)) return failure("requested width and height must be between 0 and 16384");
++  if (property == "scroll_y") {
++    if (node->kind != Kind::scroll) return failure(scroll_error);
++    if (value < 0 || value > std::numeric_limits<std::int32_t>::max()) return failure("scroll position must be between 0 and 2147483647");
++    impl_->scroll_to(*node, value);
++    return success();
++  }
+   if (flag && value != 0 && value != 1) return failure("flag properties require exactly 0 or 1");
+   if ((margin || property == "spacing") && (value < 0 || value > 4096)) return failure("margins and spacing must be between 0 and 4096");
+   if (size && (node->kind != Kind::window || value < 1 || value > 16384)) return failure("width and height are window properties between 1 and 16384");
+   if (property == "checked" && node->kind != Kind::checkbox) return failure("checked requires a checkbox");
+-  if (property == "spacing" && !container(node->kind)) return failure("spacing requires a window, row, column, or grid");
++  if (property == "spacing" && !container(node->kind)) return failure(spacing_error);
+   node->properties[property] = value;
+   if (property == "margin")
+     for (const auto *side : {"margin_start", "margin_end", "margin_top", "margin_bottom"}) node->properties[side] = value;
+@@ -871,8 +1074,18 @@ Result Context::read_number(std::int64_t handle, const std::string &property) {
+     return success(static_cast<std::int64_t>(property == "width" ? node->allocation.size.width
+                                                                  : node->allocation.size.height));
+   }
+-  if (property == "spacing" && !container(node->kind)) return failure("spacing requires a window, row, column, or grid");
+-  if (property != "spacing" && property != "hexpand" && property != "vexpand" && property != "margin" &&
++  if (property == "spacing" && !container(node->kind)) return failure(spacing_error);
++  if (property == "scroll_y" || property == "scroll_max") {
++    if (node->kind != Kind::scroll) return failure(scroll_error);
++    return success(property == "scroll_max" ? node->scroll_max : impl_->scroll_position(*node));
++  }
++  if (property == "image_width" || property == "image_height") {
++    if (node->kind != Kind::image) return failure("image dimensions require an image");
++    return success(property == "image_width" ? node->image_width : node->image_height);
++  }
++  const bool request = property == "request_width" || property == "request_height";
++  if (request && !accepts_size_request(node->kind)) return failure(request_error);
++  if (!request && property != "spacing" && property != "hexpand" && property != "vexpand" && property != "margin" &&
+       property != "margin_start" && property != "margin_end" && property != "margin_top" && property != "margin_bottom")
+     return failure("unknown numeric property");
+   auto found = node->properties.find(property);
+@@ -998,9 +1211,7 @@ Result Context::destroy_widget(std::int64_t handle) {
+     for (auto it = removed.rbegin(); it != removed.rend(); ++it) {
+       auto found = impl_->nodes.find(*it);
+       if (found == impl_->nodes.end()) continue;
+-      impl_->handles.erase((__bridge void *)found->second.view);
+-      impl_->text_bytes -= found->second.text.size();
+-      found->second.view = nil;
++      impl_->release(found->second);
+       impl_->nodes.erase(found);
+     }
+   }
+@@ -1032,9 +1243,7 @@ Result Context::close(std::int64_t window) {
+     impl_->handles.erase((__bridge void *)node->window_object);
+     for (auto it = impl_->nodes.begin(); it != impl_->nodes.end();) {
+       if (it->second.window != window) { ++it; continue; }
+-      impl_->handles.erase((__bridge void *)it->second.view);
+-      impl_->text_bytes -= it->second.text.size();
+-      it->second.view = nil;
++      impl_->release(it->second);
+       it->second.window_object = nil;
+       it = impl_->nodes.erase(it);
+     }
+diff --git a/nilcompiler/src/ui_runtime_shared.hpp b/nilcompiler/src/ui_runtime_shared.hpp
+index 0c74eb8..722ea2c 100644
+--- a/nilcompiler/src/ui_runtime_shared.hpp
++++ b/nilcompiler/src/ui_runtime_shared.hpp
+@@ -25,7 +25,9 @@ constexpr std::size_t max_widgets = 4096, max_windows = 64;
+ constexpr std::size_t max_events = 4096, max_snapshots = 4096;
+ constexpr std::size_t max_text_bytes = 1024 * 1024;
+ constexpr std::size_t max_event_text_bytes = 16 * 1024 * 1024;
+-constexpr std::size_t max_entry_characters = 16384;
++constexpr std::size_t max_entry_characters = 16384, max_area_characters = 262144;
++// Layout requests used when an application sets no size of its own.
++constexpr std::int64_t default_area_width = 200, default_area_height = 80, default_scroll_height = 96;
+ std::atomic<std::int64_t> next_handle{1};
+ std::int64_t fresh_handle() {
+   auto value = next_handle.load(std::memory_order_relaxed);
+@@ -60,12 +62,39 @@ bool valid_text(const std::string &text) {
+   return true;
+ }
+ const char *text_error = "text must be valid UTF-8 without NUL, at most 1048576 bytes";
+-bool entry_text_fits(const std::string &text) {
++std::size_t character_count(const std::string &text) {
+   return static_cast<std::size_t>(std::count_if(text.begin(), text.end(),
+-      [](unsigned char byte) { return (byte & 0xc0) != 0x80; })) <= max_entry_characters;
++      [](unsigned char byte) { return (byte & 0xc0) != 0x80; }));
+ }
+-enum class Kind { window = 0, column = 1, row = 2, grid = 3, label = 4, button = 5, entry = 6, checkbox = 7 };
+-bool container(Kind kind) { return kind == Kind::window || kind == Kind::column || kind == Kind::row || kind == Kind::grid; }
++bool entry_text_fits(const std::string &text) { return character_count(text) <= max_entry_characters; }
++bool area_text_fits(const std::string &text) { return character_count(text) <= max_area_characters; }
++// Multi-line text uses "\n" at this boundary whatever the toolkit stores or a
++// user pastes, so models compare equal on every platform.
++std::string normalize_lines(const std::string &text) {
++  if (text.find('\r') == std::string::npos) return text;
++  std::string result;
++  result.reserve(text.size());
++  for (std::size_t index = 0; index < text.size(); ++index) {
++    if (text[index] != '\r') { result.push_back(text[index]); continue; }
++    result.push_back('\n');
++    if (index + 1 < text.size() && text[index + 1] == '\n') ++index;
++  }
++  return result;
++}
++enum class Kind { window = 0, column = 1, row = 2, grid = 3, label = 4, button = 5, entry = 6, checkbox = 7,
++                  text_area = 8, scroll = 9, image = 10 };
++bool container(Kind kind) {
++  return kind == Kind::window || kind == Kind::column || kind == Kind::row || kind == Kind::grid || kind == Kind::scroll;
++}
++// Kinds whose content does not determine a useful size accept a request.
++bool accepts_size_request(Kind kind) { return kind == Kind::text_area || kind == Kind::scroll || kind == Kind::image; }
++const char *kind_error = "widget kind must be column, row, grid, label, button, entry, checkbox, text_area, scroll, or image";
++const char *parent_error = "parent must be a window, row, column, grid, or scroll area";
++const char *spacing_error = "spacing requires a window, row, column, grid, or scroll area";
++const char *entry_error = "entry text exceeds 16384 Unicode characters";
++const char *area_error = "text area content exceeds 262144 Unicode characters";
++const char *request_error = "requested size requires a text area, scroll area, or image";
++const char *scroll_error = "scroll position requires a scroll area";
+ struct Event { std::int64_t kind, target, window, checked; std::string text; };
+ struct Placement { std::int64_t column = 0, row = 0, columns = 1, rows = 1; };
+ bool overlaps(const Placement &a, const Placement &b) {
+diff --git a/nilcompiler/src/ui_runtime_win32.cpp b/nilcompiler/src/ui_runtime_win32.cpp
+index ddeb11e..0acd23f 100644
+--- a/nilcompiler/src/ui_runtime_win32.cpp
++++ b/nilcompiler/src/ui_runtime_win32.cpp
+@@ -14,6 +14,7 @@
+ // sensitivity inherit, and clipping behave, the way the contract describes.
+ #include "ui_runtime.hpp"
+ #include "ui_runtime_shared.hpp"
++#include "ui_image.hpp"
+ #include "ui_layout.hpp"
+ 
+ #include <algorithm>
+@@ -33,6 +34,8 @@
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
++#include <objbase.h>
++#include <wincodec.h>
+ 
+ namespace ny::ui {
+ namespace {
+@@ -85,6 +88,85 @@ std::string window_text(HWND window) {
+   return to_utf8(wide, text) ? text : std::string{};
+ }
+ 
++// A multi-line EDIT control breaks lines only at "\r\n".
++std::wstring area_wide(const std::string &text) {
++  std::string lines;
++  lines.reserve(text.size());
++  for (const char byte : text) {
++    if (byte == '\n') lines.push_back('\r');
++    lines.push_back(byte);
++  }
++  return to_wide(lines);
++}
++
++// Windows Imaging Component is part of the operating system. Loading it on
++// first use keeps COM and codec libraries out of every program's link line.
++// The result is an opaque bitmap already blended with the window background,
++// because the halftone scaling used for painting has no alpha channel.
++HBITMAP decode_image(std::string &bytes, std::int64_t width, std::int64_t height) {
++  static const GUID factory_class{0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
++  static const GUID factory_interface{0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}};
++  static const GUID premultiplied{0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
++  static const HMODULE ole = LoadLibraryExW(L"ole32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
++  if (!ole) return nullptr;
++  using Initialize = HRESULT (WINAPI *)(LPVOID, DWORD);
++  using Uninitialize = void (WINAPI *)();
++  using Create = HRESULT (WINAPI *)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *);
++  const auto initialize = reinterpret_cast<Initialize>(reinterpret_cast<void *>(GetProcAddress(ole, "CoInitializeEx")));
++  const auto uninitialize = reinterpret_cast<Uninitialize>(reinterpret_cast<void *>(GetProcAddress(ole, "CoUninitialize")));
++  const auto create = reinterpret_cast<Create>(reinterpret_cast<void *>(GetProcAddress(ole, "CoCreateInstance")));
++  if (!initialize || !uninitialize || !create) return nullptr;
++  // A host may already have chosen another apartment; COM is usable then too.
++  const bool initialized = SUCCEEDED(initialize(nullptr, COINIT_APARTMENTTHREADED));
++  IWICImagingFactory *factory = nullptr;
++  IWICStream *stream = nullptr;
++  IWICBitmapDecoder *decoder = nullptr;
++  IWICBitmapFrameDecode *frame = nullptr;
++  IWICFormatConverter *converter = nullptr;
++  HBITMAP bitmap = nullptr;
++  const auto decode = [&] {
++    if (FAILED(create(factory_class, nullptr, CLSCTX_INPROC_SERVER, factory_interface,
++                      reinterpret_cast<void **>(&factory)))) return;
++    if (FAILED(factory->CreateStream(&stream)) ||
++        FAILED(stream->InitializeFromMemory(reinterpret_cast<BYTE *>(bytes.data()), static_cast<DWORD>(bytes.size()))) ||
++        FAILED(factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
++        FAILED(decoder->GetFrame(0, &frame)) || FAILED(factory->CreateFormatConverter(&converter)) ||
++        FAILED(converter->Initialize(frame, premultiplied, WICBitmapDitherTypeNone, nullptr, 0.0,
++                                     WICBitmapPaletteTypeCustom))) return;
++    UINT actual_width = 0, actual_height = 0;
++    if (FAILED(converter->GetSize(&actual_width, &actual_height)) || actual_width != width || actual_height != height)
++      return;
++    BITMAPINFO info{};
++    info.bmiHeader.biSize = sizeof info.bmiHeader;
++    info.bmiHeader.biWidth = static_cast<LONG>(width);
++    info.bmiHeader.biHeight = -static_cast<LONG>(height); // Top-down rows.
++    info.bmiHeader.biPlanes = 1; info.bmiHeader.biBitCount = 32; info.bmiHeader.biCompression = BI_RGB;
++    void *pixels = nullptr;
++    HBITMAP created = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
++    if (!created) return;
++    const auto stride = static_cast<UINT>(width) * 4, total = stride * static_cast<UINT>(height);
++    if (FAILED(converter->CopyPixels(nullptr, stride, total, static_cast<BYTE *>(pixels)))) { DeleteObject(created); return; }
++    const COLORREF color = GetSysColor(COLOR_BTNFACE);
++    const unsigned background[] = {GetBValue(color), GetGValue(color), GetRValue(color)};
++    auto *pixel = static_cast<BYTE *>(pixels);
++    for (UINT index = 0; index < total; index += 4) {
++      const unsigned rest = 255u - pixel[index + 3];
++      for (UINT channel = 0; channel < 3; ++channel)
++        pixel[index + channel] = static_cast<BYTE>((std::min)(255u, pixel[index + channel] + (background[channel] * rest + 127) / 255));
++      pixel[index + 3] = 255;
++    }
++    bitmap = created;
++  };
++  decode();
++  if (converter) converter->Release();
++  if (frame) frame->Release();
++  if (decoder) decoder->Release();
++  if (stream) stream->Release();
++  if (factory) factory->Release();
++  if (initialized) uninitialize();
++  return bitmap;
++}
++
+ // A noninteractive station (a service, or an SSH session without a desktop)
+ // cannot create a window at all. Refuse before the first CreateWindowExW so
+ // the failure names the cause instead of surfacing a generic Win32 error.
+@@ -127,7 +209,12 @@ SIZE measure(const std::wstring &text) {
+     // An empty string still needs the font's line height for row sizing.
+     const wchar_t *measured = text.empty() ? L"Ag" : text.c_str();
+     const int length = text.empty() ? 2 : static_cast<int>(text.size());
+-    GetTextExtentPoint32W(memory, measured, length, &size);
++    if (text.find(L'\n') == std::wstring::npos) GetTextExtentPoint32W(memory, measured, length, &size);
++    else { // A static control breaks lines, which a text extent ignores.
++      RECT bounds{0, 0, 0, 0};
++      DrawTextW(memory, measured, length, &bounds, DT_CALCRECT | DT_NOPREFIX | DT_LEFT | DT_EXPANDTABS);
++      size = SIZE{bounds.right, bounds.bottom};
++    }
+     if (text.empty()) size.cx = 0;
+     SelectObject(memory, previous);
+     DeleteDC(memory);
+@@ -142,8 +229,12 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+   struct Node {
+     Kind kind = Kind::window;
+     HWND object = nullptr;
+-    HWND root = nullptr; // Window's automatic vertical container child.
++    HWND root = nullptr; // Automatic vertical container child of a window or scroll area.
++    HBITMAP bitmap = nullptr; // An image's decoded pixels.
++    std::int64_t scroll_y = 0;
+     std::int64_t parent = 0, window = 0;
++    std::int64_t image_width = 0, image_height = 0;
++    std::int64_t scroll_max = 0;
+     std::string text;
+     std::map<std::string, std::int64_t> properties;
+     Placement placement;
+@@ -158,6 +249,7 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+   std::deque<Event> events;
+   std::map<std::int64_t, Event> snapshots;
+   std::size_t event_bytes = 0, snapshot_bytes = 0, text_bytes = 0;
++  std::int64_t image_pixels = 0;
+   std::atomic<bool> active{true};
+   bool tearing_down = false;
+ 
+@@ -220,7 +312,7 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+   }
+   static Result bad_handle() { return failure("unknown, closed, or foreign widget handle"); }
+ 
+-  HWND container_window(const Node &node) const { return node.kind == Kind::window ? node.root : node.object; }
++  HWND container_window(const Node &node) const { return node.root ? node.root : node.object; }
+   std::int64_t handle_of(HWND window) const {
+     auto found = handles.find(window);
+     return found == handles.end() ? 0 : found->second;
+@@ -248,9 +340,16 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+       Event event{kind, handle, node->window, 0, {}};
+       if (kind == 2) {
+         event.text = window_text(node->object);
++        if (node->kind == Kind::text_area) event.text = normalize_lines(event.text);
+         if (!valid_text(event.text)) { mark_failure(); return; }
+       } else if (kind == 3)
+         event.checked = SendMessageW(node->object, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
++      // Each change carries the whole text. Keep only the last of an unread run
++      // so typing in a long document cannot exhaust the event text budget.
++      if (kind == 2 && node->kind == Kind::text_area && !events.empty() &&
++          events.back().kind == 2 && events.back().target == handle) {
++        event_bytes -= events.back().text.size(); events.pop_back();
++      }
+       if (events.size() >= max_events || event.text.size() > max_event_text_bytes - event_bytes) {
+         mark_failure(); return;
+       }
+@@ -272,6 +371,7 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+   std::map<std::int64_t, std::vector<std::int64_t>> layout_children_cache;
+   std::map<std::int64_t, std::pair<bool, bool>> layout_expansion_cache;
+   std::map<std::int64_t, SIZE> layout_natural_cache;
++  std::map<std::int64_t, SIZE> layout_content_cache; // Scroll areas only.
+   bool layout_visible(const Node &node) const {
+     const auto value = node.properties.find("visible");
+     return value == node.properties.end() || value->second != 0;
+@@ -286,6 +386,10 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+     const auto found = layout_expansion_cache.find(id);
+     return found != layout_expansion_cache.end() && (axis[0] == 'h' ? found->second.first : found->second.second);
+   }
++  static std::int64_t requested(const Node &node, const char *name, std::int64_t fallback = 0) {
++    const auto found = node.properties.find(name);
++    return found == node.properties.end() || !found->second ? fallback : found->second;
++  }
+   std::int64_t property(const Node &node, const char *name, std::int64_t fallback = 0) {
+     auto found = node.properties.find(name);
+     if (found != node.properties.end()) return found->second;
+@@ -322,6 +426,16 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+                   text.cy + entry_padding_y};
+       break;
+     }
++    case Kind::text_area:
++      size = SIZE{static_cast<LONG>(requested(*node, "request_width", default_area_width)),
++                  static_cast<LONG>(requested(*node, "request_height", default_area_height))};
++      break;
++    case Kind::image: {
++      const auto extent = image_extent(node->image_width, node->image_height,
++                                       requested(*node, "request_width"), requested(*node, "request_height"));
++      size = SIZE{static_cast<LONG>(extent.width), static_cast<LONG>(extent.height)};
++      break;
++    }
+     default: {
+       const auto kids = layout_children(handle);
+       const auto spacing = static_cast<LONG>(property(*node, "spacing"));
+@@ -349,6 +463,12 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+           if (vertical) size.cy = native_pixel(layout::Pixel(size.cy) + gaps); else size.cx = native_pixel(layout::Pixel(size.cx) + gaps);
+         }
+       }
++      if (node->kind == Kind::scroll) {
++        layout_content_cache.emplace(handle, size);
++        const auto bar = layout::Pixel(GetSystemMetrics(SM_CXVSCROLL));
++        size.cx = (std::max)(native_pixel(layout::Pixel(size.cx) + bar), static_cast<LONG>(requested(*node, "request_width")));
++        size.cy = static_cast<LONG>(requested(*node, "request_height", default_scroll_height));
++      }
+       break;
+     }
+     }
+@@ -372,6 +492,8 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+       node->allocation = area;
+       SetWindowPos(node->object, nullptr, area.left, area.top, area.right - area.left,
+                    area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE);
++      // The picture is scaled to the whole area, so a resize repaints all of it.
++      if (node->kind == Kind::image) InvalidateRect(node->object, nullptr, TRUE);
+     } else {
+       node->allocation = area;
+     }
+@@ -388,6 +510,24 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+         SetWindowPos(node->root, nullptr, 0, 0, area.right - area.left, area.bottom - area.top,
+                      SWP_NOZORDER | SWP_NOACTIVATE);
+     }
++    if (node->kind == Kind::scroll) {
++      const auto content = layout_content_cache.find(handle);
++      const LONG height = content == layout_content_cache.end() ? 0 : content->second.cy;
++      const bool overflow = height > inner.bottom;
++      const LONG page = inner.bottom;
++      node->scroll_max = overflow ? height - page : 0;
++      node->scroll_y = (std::min)(node->scroll_y, node->scroll_max);
++      SCROLLINFO info{};
++      info.cbSize = sizeof info; info.fMask = SIF_ALL;
++      info.nMax = overflow ? height - 1 : 0;
++      info.nPage = static_cast<UINT>(overflow ? page : 1); info.nPos = static_cast<int>(node->scroll_y);
++      SetScrollInfo(node->object, SB_VERT, &info, TRUE);
++      if (overflow) inner.right -= GetSystemMetrics(SM_CXVSCROLL);
++      inner.right = (std::max)(inner.right, LONG(0));
++      inner.bottom = (std::max)(inner.bottom, height);
++      SetWindowPos(node->root, nullptr, 0, -static_cast<int>(node->scroll_y), inner.right, inner.bottom,
++                   SWP_NOZORDER | SWP_NOACTIVATE);
++    }
+     if (inner.right < inner.left) inner.right = inner.left;
+     if (inner.bottom < inner.top) inner.bottom = inner.top;
+ 
+@@ -448,7 +588,7 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+     }
+   }
+   void measure_layout(std::int64_t window) {
+-    layout_children_cache.clear(); layout_expansion_cache.clear(); layout_natural_cache.clear();
++    layout_children_cache.clear(); layout_expansion_cache.clear(); layout_natural_cache.clear(); layout_content_cache.clear();
+     for (const auto &[id, node] : nodes)
+       if (node.window == window && node.parent && layout_visible(node)) layout_children_cache[node.parent].push_back(id);
+     // Handles increase at creation and a parent must already exist. Reverse
+@@ -482,6 +622,82 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+     place(window, client);
+   }
+ 
++  std::int64_t scroll_position(const Node &node) const { return node.scroll_y; }
++  void scroll_to(Node &node, std::int64_t offset) {
++    offset = (std::max)(std::int64_t(0), (std::min)(offset, node.scroll_max));
++    if (offset == node.scroll_y) return;
++    node.scroll_y = offset;
++    SCROLLINFO info{};
++    info.cbSize = sizeof info; info.fMask = SIF_POS; info.nPos = static_cast<int>(offset);
++    SetScrollInfo(node.object, SB_VERT, &info, TRUE);
++    SetWindowPos(node.root, nullptr, 0, -static_cast<int>(offset), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++  }
++  // Keyboard navigation must not move focus to a control scrolled out of view.
++  void reveal(std::int64_t handle) {
++    const auto *target = find(handle);
++    if (!target) return;
++    for (auto parent = target->parent; parent;) {
++      auto *area = find(parent);
++      if (!area) return;
++      if (area->kind == Kind::scroll) {
++        RECT bounds{};
++        GetClientRect(target->object, &bounds);
++        MapWindowPoints(target->object, area->root, reinterpret_cast<POINT *>(&bounds), 2);
++        const auto page = static_cast<std::int64_t>(area->allocation.bottom - area->allocation.top);
++        if (bounds.top < area->scroll_y || bounds.bottom - bounds.top > page) scroll_to(*area, bounds.top);
++        else if (bounds.bottom > area->scroll_y + page) scroll_to(*area, bounds.bottom - page);
++      }
++      parent = area->parent;
++    }
++  }
++  static LONG scroll_line() { return measure(L"Ag").cy + label_padding_y; }
++  void scroll_command(Node &node, WORD command) {
++    const auto page = (std::max)(std::int64_t(1), std::int64_t(node.allocation.bottom - node.allocation.top));
++    switch (command) {
++    case SB_LINEUP: scroll_to(node, node.scroll_y - scroll_line()); break;
++    case SB_LINEDOWN: scroll_to(node, node.scroll_y + scroll_line()); break;
++    case SB_PAGEUP: scroll_to(node, node.scroll_y - page); break;
++    case SB_PAGEDOWN: scroll_to(node, node.scroll_y + page); break;
++    case SB_TOP: scroll_to(node, 0); break;
++    case SB_BOTTOM: scroll_to(node, node.scroll_max); break;
++    case SB_THUMBTRACK: case SB_THUMBPOSITION: {
++      // The message carries only 16 bits of the position.
++      SCROLLINFO info{};
++      info.cbSize = sizeof info; info.fMask = SIF_TRACKPOS;
++      if (GetScrollInfo(node.object, SB_VERT, &info)) scroll_to(node, info.nTrackPos);
++      break;
++    }
++    default: break;
++    }
++  }
++  static void paint_image(const Node &node) {
++    PAINTSTRUCT paint{};
++    const HDC target = BeginPaint(node.object, &paint);
++    if (target && node.bitmap) {
++      RECT client{};
++      GetClientRect(node.object, &client);
++      const auto frame = image_frame(node.image_width, node.image_height, client.right, client.bottom);
++      if (const HDC memory = CreateCompatibleDC(target)) {
++        const HGDIOBJ previous = SelectObject(memory, node.bitmap);
++        SetStretchBltMode(target, HALFTONE);
++        SetBrushOrgEx(target, 0, 0, nullptr);
++        StretchBlt(target, static_cast<int>(frame.x + 0.5), static_cast<int>(frame.y + 0.5),
++                   static_cast<int>(frame.width + 0.5), static_cast<int>(frame.height + 0.5), memory, 0, 0,
++                   static_cast<int>(node.image_width), static_cast<int>(node.image_height), SRCCOPY);
++        SelectObject(memory, previous);
++        DeleteDC(memory);
++      }
++    }
++    EndPaint(node.object, &paint);
++  }
++  // Drops what a node holds besides its window.
++  void release(Node &node) noexcept {
++    text_bytes -= node.text.size();
++    image_pixels -= node.image_width * node.image_height;
++    if (node.bitmap) DeleteObject(node.bitmap);
++    node.bitmap = nullptr;
++  }
++
+   // WM_COMMAND is delivered to a control's immediate parent, so windows and
+   // containers share this procedure and each services its own children.
+   // These are members for the same reason the GTK provider's callbacks are:
+@@ -499,7 +715,7 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+           if (node) {
+             if (notification == BN_CLICKED && node->kind == Kind::button) impl->enqueue(handle, 1);
+             else if (notification == BN_CLICKED && node->kind == Kind::checkbox) impl->enqueue(handle, 3);
+-            else if (notification == EN_CHANGE && node->kind == Kind::entry) impl->enqueue(handle, 2);
++            else if (notification == EN_CHANGE && (node->kind == Kind::entry || node->kind == Kind::text_area)) impl->enqueue(handle, 2);
+           }
+         }
+         return 0;
+@@ -507,7 +723,39 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+       case WM_CLOSE: {
+         // Matrix decides when to close; Win32 must not destroy a live handle.
+         const auto handle = impl->handle_of(window);
+-        if (handle) { impl->enqueue(handle, 4); return 0; }
++        if (auto *node = impl->find(handle)) {
++          // A multi-line EDIT control can post WM_CLOSE to its parent, which
++          // is a layout container here and not a request to close the window.
++          if (node->kind == Kind::window && window == node->object) impl->enqueue(handle, 4);
++          return 0;
++        }
++        break;
++      }
++      case WM_VSCROLL: {
++        auto *node = impl->find(impl->handle_of(window));
++        if (node && node->kind == Kind::scroll && window == node->object && !second) {
++          impl->scroll_command(*node, LOWORD(first));
++          return 0;
++        }
++        break;
++      }
++      case WM_MOUSEWHEEL: {
++        // DefWindowProc passes the wheel to the parent, so an area which has
++        // nothing to scroll leaves the message to an enclosing one.
++        auto *node = impl->find(impl->handle_of(window));
++        if (node && node->kind == Kind::scroll && node->scroll_max) {
++          UINT lines = 3;
++          SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
++          const std::int64_t step = lines == WHEEL_PAGESCROLL ? node->allocation.bottom - node->allocation.top
++                                                              : std::int64_t(lines) * scroll_line();
++          impl->scroll_to(*node, node->scroll_y - GET_WHEEL_DELTA_WPARAM(first) * step / WHEEL_DELTA);
++          return 0;
++        }
++        break;
++      }
++      case WM_PAINT: {
++        auto *node = impl->find(impl->handle_of(window));
++        if (node && node->kind == Kind::image) { paint_image(*node); return 0; }
+         break;
+       }
+       case WM_SIZE: {
+@@ -546,9 +794,19 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+           if (impl->active.load() && !impl->tearing_down) {
+             const auto handle = impl->handle_of(control);
+             if (handle)
+-              if (auto *node = impl->find(handle)) impl->focus_targets[node->window] = handle;
++              if (auto *node = impl->find(handle)) {
++                impl->focus_targets[node->window] = handle;
++                impl->reveal(handle);
++              }
+           }
+     }
++    if (message == WM_GETDLGCODE && original && second) {
++      // A multi-line EDIT control claims every key. Leave Tab and Escape to
++      // the dialog manager so keyboard focus can always leave it.
++      const auto *key = reinterpret_cast<const MSG *>(second);
++      if (key->message == WM_KEYDOWN && (key->wParam == VK_TAB || key->wParam == VK_ESCAPE))
++        return CallWindowProcW(original, control, message, first, second) & ~LRESULT(DLGC_WANTALLKEYS | DLGC_WANTTAB);
++    }
+     return original ? CallWindowProcW(original, control, message, first, second)
+                     : DefWindowProcW(control, message, first, second);
+   }
+@@ -561,9 +819,10 @@ struct Context::Impl : std::enable_shared_from_this<Impl> {
+         SetWindowLongPtrW(node.object, GWLP_USERDATA, 0);
+         DestroyWindow(node.object);
+       }
++    for (auto &[id, node] : nodes) release(node);
+     nodes.clear(); handles.clear(); focus_targets.clear();
+     events.clear(); snapshots.clear();
+-    event_bytes = snapshot_bytes = text_bytes = 0;
++    event_bytes = snapshot_bytes = text_bytes = 0; image_pixels = 0;
+     tearing_down = false;
+   }
+ };
+@@ -576,7 +835,7 @@ bool keyboard_message(UINT message) {
+          message == WM_DEADCHAR || message == WM_SYSDEADCHAR;
+ }
+ 
+-bool focusable(Kind kind) { return kind == Kind::button || kind == Kind::entry || kind == Kind::checkbox; }
++bool focusable(Kind kind) { return kind == Kind::button || kind == Kind::entry || kind == Kind::checkbox || kind == Kind::text_area; }
+ 
+ } // namespace
+ 
+@@ -653,15 +912,17 @@ Result Context::window(const std::string &title, std::int64_t width, std::int64_
+   return success(handle);
+ }
+ 
+-Result Context::widget(const std::string &kind, std::int64_t parent, const std::string &label) {
++Result Context::widget(const std::string &kind, std::int64_t parent, const std::string &supplied) {
+   if (!impl_) return failure("context allocation failed");
+   if (auto result = impl_->check(); !result) return result;
+-  if (!valid_text(label)) return failure(text_error);
++  if (!valid_text(supplied)) return failure(text_error);
++  const std::string label = kind == "text_area" ? normalize_lines(supplied) : supplied;
+   if (label.size() > max_event_text_bytes - impl_->text_bytes) return failure("stored text limit exceeded (16 MiB per context)");
+-  if (kind == "entry" && !entry_text_fits(label)) return failure("entry text exceeds 16384 Unicode characters");
++  if (kind == "entry" && !entry_text_fits(label)) return failure(entry_error);
++  if (kind == "text_area" && !area_text_fits(label)) return failure(area_error);
+   auto *owner = impl_->find(parent);
+   if (!owner) return Impl::bad_handle();
+-  if (!container(owner->kind)) return failure("parent must be a window, row, column, or grid");
++  if (!container(owner->kind)) return failure(parent_error);
+   if (impl_->nodes.size() >= max_widgets) return failure("widget limit exceeded (4096 per context)");
+ 
+   Impl::Node node; node.parent = parent; node.window = owner->window; node.text = label;
+@@ -690,7 +951,23 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+   } else if (kind == "checkbox") {
+     node.kind = Kind::checkbox;
+     node.object = CreateWindowExW(0, L"BUTTON", wide.c_str(), common | BS_AUTOCHECKBOX | WS_TABSTOP, 0, 0, 0, 0, host, nullptr, instance, nullptr);
+-  } else return failure("widget kind must be column, row, grid, label, button, entry, or checkbox");
++  } else if (kind == "text_area") {
++    node.kind = Kind::text_area;
++    node.object = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
++                                  common | ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_TABSTOP,
++                                  0, 0, 0, 0, host, nullptr, instance, nullptr);
++  } else if (kind == "scroll") {
++    node.kind = Kind::scroll;
++    node.object = CreateWindowExW(WS_EX_CONTROLPARENT, container_class, L"", common | WS_CLIPCHILDREN | WS_VSCROLL,
++                                  0, 0, 0, 0, host, nullptr, instance, nullptr);
++    if (node.object)
++      node.root = CreateWindowExW(WS_EX_CONTROLPARENT, container_class, L"", common | WS_CLIPCHILDREN,
++                                  0, 0, 0, 0, node.object, nullptr, instance, nullptr);
++    if (node.object && !node.root) { DestroyWindow(node.object); node.object = nullptr; }
++  } else if (kind == "image") {
++    node.kind = Kind::image;
++    node.object = CreateWindowExW(0, container_class, wide.c_str(), common, 0, 0, 0, 0, host, nullptr, instance, nullptr);
++  } else return failure(kind_error);
+   if (!node.object) return failure("Win32 could not create the widget");
+ 
+   const auto handle = fresh_handle();
+@@ -698,6 +975,10 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+   try {
+     SendMessageW(node.object, WM_SETFONT, reinterpret_cast<WPARAM>(platform().message_font()), TRUE);
+     if (node.kind == Kind::entry) SendMessageW(node.object, EM_SETLIMITTEXT, max_entry_characters, 0);
++    if (node.kind == Kind::text_area) {
++      SendMessageW(node.object, EM_SETLIMITTEXT, max_area_characters, 0);
++      SetWindowTextW(node.object, area_wide(label).c_str());
++    }
+     if (owner->kind == Kind::grid) {
+       std::vector<std::pair<std::int64_t, std::int64_t>> occupied;
+       for (const auto &[id, sibling] : impl_->nodes)
+@@ -710,15 +991,19 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+       }
+       if (node.placement.row > 65535) { DestroyWindow(node.object); return failure("grid row limit exceeded"); }
+     }
+-    const HWND object = node.object;
++    const HWND object = node.object, content = node.root;
+     const bool track_focus = focusable(node.kind);
+-    const bool is_container = container(node.kind);
++    const bool is_container = container(node.kind) || node.kind == Kind::image;
+     impl_->nodes.emplace(handle, std::move(node));
+     impl_->handles.emplace(object, handle);
+     // A control's WM_COMMAND is delivered to its immediate parent, which for
+     // anything inside a row, column or grid is that container rather than the
+     // window. Without the context here those notifications are dropped.
+     if (is_container) SetWindowLongPtrW(object, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(impl_.get()));
++    if (content) {
++      impl_->handles.emplace(content, handle);
++      SetWindowLongPtrW(content, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(impl_.get()));
++    }
+     if (track_focus) {
+       // Keep the original procedure in the control's user data; the provider
+       // only needs WM_SETFOCUS, and every other message stays untouched.
+@@ -732,6 +1017,7 @@ Result Context::widget(const std::string &kind, std::int64_t parent, const std::
+     auto found = impl_->nodes.find(handle);
+     if (found != impl_->nodes.end()) {
+       impl_->handles.erase(found->second.object);
++      if (found->second.root) impl_->handles.erase(found->second.root);
+       DestroyWindow(found->second.object);
+       impl_->nodes.erase(found);
+     } else DestroyWindow(node.object);
+@@ -760,16 +1046,18 @@ Result Context::grid_attach(std::int64_t grid, std::int64_t child, std::int64_t
+   return success();
+ }
+ 
+-Result Context::set_text(std::int64_t handle, const std::string &text) {
++Result Context::set_text(std::int64_t handle, const std::string &supplied) {
+   if (!impl_) return failure("context allocation failed");
+   if (auto result = impl_->check(); !result) return result;
+-  if (!valid_text(text)) return failure(text_error);
++  if (!valid_text(supplied)) return failure(text_error);
+   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
++  const std::string text = node->kind == Kind::text_area ? normalize_lines(supplied) : supplied;
+   if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
+-  if (node->kind == Kind::entry && !entry_text_fits(text)) return failure("entry text exceeds 16384 Unicode characters");
++  if (node->kind == Kind::entry && !entry_text_fits(text)) return failure(entry_error);
++  if (node->kind == Kind::text_area && !area_text_fits(text)) return failure(area_error);
+   if (text.size() > max_event_text_bytes - (impl_->text_bytes - node->text.size())) return failure("stored text limit exceeded (16 MiB per context)");
+   std::string copy = text;
+-  const auto wide = to_wide(copy);
++  const auto wide = node->kind == Kind::text_area ? area_wide(copy) : to_wide(copy);
+   // Programmatic writes must not raise a change event.
+   ++node->suppress;
+   const BOOL changed = SetWindowTextW(node->object, wide.c_str());
+@@ -787,17 +1075,39 @@ Result Context::read_text(std::int64_t handle) {
+   auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
+   if (container(node->kind) && node->kind != Kind::window) return failure("container does not have a text property");
+   Result result;
+-  if (node->kind == Kind::entry) {
++  if (node->kind == Kind::entry || node->kind == Kind::text_area) {
+     const int length = GetWindowTextLengthW(node->object);
+     std::wstring wide(static_cast<std::size_t>(length < 0 ? 0 : length) + 1, L'\0');
+     const int copied = GetWindowTextW(node->object, wide.data(), length + 1);
+     wide.resize(copied < 0 ? 0 : static_cast<std::size_t>(copied));
+     if (!to_utf8(wide, result.text)) return failure("Win32 returned invalid text");
++    if (node->kind == Kind::text_area) result.text = normalize_lines(result.text);
+   } else result.text = node->text;
+   if (!valid_text(result.text)) return failure(text_error);
+   return result;
+ }
+ 
++Result Context::set_image(std::int64_t handle, const std::string &path) {
++  if (!impl_) return failure("context allocation failed");
++  if (auto result = impl_->check(); !result) return result;
++  auto *node = impl_->find(handle); if (!node) return Impl::bad_handle();
++  if (node->kind != Kind::image) return failure("set_image requires an image");
++  ImageFile file;
++  try { if (auto result = read_image(path, file); !result) return result; }
++  catch (...) { return failure("image allocation failed"); }
++  const auto retained = impl_->image_pixels - node->image_width * node->image_height;
++  if (file.width * file.height > max_context_image_pixels - retained) return failure(image_budget_error);
++  const HBITMAP bitmap = decode_image(file.bytes, file.width, file.height);
++  if (!bitmap) return failure("image file could not be decoded");
++  if (node->bitmap) DeleteObject(node->bitmap);
++  node->bitmap = bitmap;
++  node->image_width = file.width; node->image_height = file.height;
++  impl_->image_pixels = retained + file.width * file.height;
++  impl_->relayout(node->window);
++  InvalidateRect(node->object, nullptr, TRUE);
++  return success();
++}
++
+ Result Context::set_number(std::int64_t handle, const std::string &property, std::int64_t value) {
+   if (!impl_) return failure("context allocation failed");
+   if (auto result = impl_->check(); !result) return result;
+@@ -813,12 +1123,22 @@ Result Context::set_number(std::int64_t handle, const std::string &property, std
+   const bool flag = property == "visible" || property == "sensitive" || property == "hexpand" || property == "vexpand" || property == "checked";
+   const bool margin = property == "margin" || property == "margin_start" || property == "margin_end" || property == "margin_top" || property == "margin_bottom";
+   const bool size = property == "width" || property == "height";
+-  if (!flag && !margin && !size && property != "spacing") return failure("unknown or read-only numeric property");
++  const bool request = property == "request_width" || property == "request_height";
++  if (!flag && !margin && !size && !request && property != "spacing" && property != "scroll_y")
++    return failure("unknown or read-only numeric property");
++  if (request && !accepts_size_request(node->kind)) return failure(request_error);
++  if (request && (value < 0 || value > 16384)) return failure("requested width and height must be between 0 and 16384");
++  if (property == "scroll_y") {
++    if (node->kind != Kind::scroll) return failure(scroll_error);
++    if (value < 0 || value > std::numeric_limits<std::int32_t>::max()) return failure("scroll position must be between 0 and 2147483647");
++    impl_->scroll_to(*node, value);
++    return success();
++  }
+   if (flag && value != 0 && value != 1) return failure("flag properties require exactly 0 or 1");
+   if ((margin || property == "spacing") && (value < 0 || value > 4096)) return failure("margins and spacing must be between 0 and 4096");
+   if (size && (node->kind != Kind::window || value < 1 || value > 16384)) return failure("width and height are window properties between 1 and 16384");
+   if (property == "checked" && node->kind != Kind::checkbox) return failure("checked requires a checkbox");
+-  if (property == "spacing" && !container(node->kind)) return failure("spacing requires a window, row, column, or grid");
++  if (property == "spacing" && !container(node->kind)) return failure(spacing_error);
+   node->properties[property] = value;
+   if (property == "margin")
+     for (const auto *side : {"margin_start", "margin_end", "margin_top", "margin_bottom"}) node->properties[side] = value;
+@@ -879,8 +1199,18 @@ Result Context::read_number(std::int64_t handle, const std::string &property) {
+     return success(property == "width" ? node->allocation.right - node->allocation.left
+                                        : node->allocation.bottom - node->allocation.top);
+   }
+-  if (property == "spacing" && !container(node->kind)) return failure("spacing requires a window, row, column, or grid");
+-  if (property != "spacing" && property != "hexpand" && property != "vexpand" && property != "margin" &&
++  if (property == "spacing" && !container(node->kind)) return failure(spacing_error);
++  if (property == "scroll_y" || property == "scroll_max") {
++    if (node->kind != Kind::scroll) return failure(scroll_error);
++    return success(property == "scroll_max" ? node->scroll_max : impl_->scroll_position(*node));
++  }
++  if (property == "image_width" || property == "image_height") {
++    if (node->kind != Kind::image) return failure("image dimensions require an image");
++    return success(property == "image_width" ? node->image_width : node->image_height);
++  }
++  const bool request = property == "request_width" || property == "request_height";
++  if (request && !accepts_size_request(node->kind)) return failure(request_error);
++  if (!request && property != "spacing" && property != "hexpand" && property != "vexpand" && property != "margin" &&
+       property != "margin_start" && property != "margin_end" && property != "margin_top" && property != "margin_bottom")
+     return failure("unknown numeric property");
+   auto found = node->properties.find(property);
+@@ -1009,14 +1339,17 @@ Result Context::destroy_widget(std::int64_t handle) {
+   // DestroyWindow takes the descendants with it; ignore their notifications.
+   impl_->tearing_down = true;
+   for (auto id : removed)
+-    if (auto *child = impl_->find(id)) impl_->handles.erase(child->object);
++    if (auto *child = impl_->find(id)) {
++      impl_->handles.erase(child->object);
++      if (child->root) impl_->handles.erase(child->root);
++    }
+   DestroyWindow(root);
+   impl_->tearing_down = false;
+ 
+   for (auto it = removed.rbegin(); it != removed.rend(); ++it) {
+     auto found = impl_->nodes.find(*it);
+     if (found == impl_->nodes.end()) continue;
+-    impl_->text_bytes -= found->second.text.size();
++    impl_->release(found->second);
+     impl_->nodes.erase(found);
+   }
+   const auto targeted = [&](std::int64_t target) { return std::binary_search(removed.begin(), removed.end(), target); };
+@@ -1053,7 +1386,7 @@ Result Context::close(std::int64_t window) {
+ 
+   for (auto it = impl_->nodes.begin(); it != impl_->nodes.end();) {
+     if (it->second.window != window) { ++it; continue; }
+-    impl_->text_bytes -= it->second.text.size();
++    impl_->release(it->second);
+     it = impl_->nodes.erase(it);
+   }
+   for (auto it = impl_->events.begin(); it != impl_->events.end();) {
+diff --git a/nilcompiler/src/vm.cpp b/nilcompiler/src/vm.cpp
+index 2628ac7..9c0a885 100644
+--- a/nilcompiler/src/vm.cpp
++++ b/nilcompiler/src/vm.cpp
+@@ -5832,6 +5832,7 @@ void VM::executeInstruction(const Instruction &instr) {
+       else if (op == "widget") result = ui_.widget(text_arg(0), word_arg(1), text_arg(2));
+       else if (op == "grid_attach") result = ui_.grid_attach(word_arg(0), word_arg(1), word_arg(2), word_arg(3), word_arg(4), word_arg(5));
+       else if (op == "set_text") result = ui_.set_text(word_arg(0), text_arg(1));
++      else if (op == "set_image") result = ui_.set_image(word_arg(0), text_arg(1));
+       else if (op == "read_text") result = ui_.read_text(word_arg(0));
+       else if (op == "set_number") result = ui_.set_number(word_arg(0), text_arg(1), word_arg(2));
+       else if (op == "read_number") result = ui_.read_number(word_arg(0), text_arg(1));
+diff --git a/nilstd/src/ui/package.matrix b/nilstd/src/ui/package.matrix
+index d3856d8..f8a9971 100644
+--- a/nilstd/src/ui/package.matrix
++++ b/nilstd/src/ui/package.matrix
+@@ -21,6 +21,9 @@ ui-provider-grid-attach receives grid as number, child as number, column as numb
+ note intrinsic "ui.v1.set_text"
+ ui-provider-set-text receives handle as number, content as text returns Result of number, text
+ 
++note intrinsic "ui.v1.set_image"
++ui-provider-set-image receives handle as number, path as text returns Result of number, text
++
+ note intrinsic "ui.v1.read_text"
+ ui-provider-read-text receives handle as number returns Result of text, text
+ 
+@@ -120,6 +123,70 @@ public create-checkbox receives parent as Widget, label as text returns Result o
+     give ui-create-widget with "checkbox", parent, label
+ end paragraph
+ 
++!!! Multi-line editable text. Lines are separated by a single newline.
++public create-text-area receives parent as Widget, content as text returns Result of Widget, text begin paragraph
++    give ui-create-widget with "text_area", parent, content
++end paragraph
++
++!!! A container whose children form a column that scrolls vertically.
++public create-scroll-area receives parent as Widget returns Result of Widget, text begin paragraph
++    give ui-create-widget with "scroll", parent, ""
++end paragraph
++
++!!! Replace the picture with a PNG or JPEG file. Failure keeps the old one.
++public set-image receives picture as Widget, path as text returns Result of boolean, text begin paragraph
++    give ui-success with (ui-provider-set-image with picture.handle, path)
++end paragraph
++
++!!! The description is what assistive technology reads for this picture.
++!!! A file that cannot be loaded leaves no widget behind.
++public create-image receives parent as Widget, path as text, description as text returns Result of Widget, text begin paragraph
++    consider ui-create-widget with "image", parent, description
++        when Result.Error holding failure then give Result.Error holding failure
++        when Result.Ok holding picture then begin block
++            consider set-image with picture, path
++                when Result.Ok holding loaded then give Result.Ok holding picture
++                when Result.Error holding failure then begin block
++                    consider destroy-widget with picture
++                        when Result.Ok holding removed then give Result.Error holding failure
++                        when Result.Error holding removal-failure then give Result.Error holding (failure plus "; image removal failed: " plus removal-failure)
++                    end consider
++                end block
++            end consider
++        end block
++    end consider
++end paragraph
++
++public image-width receives picture as Widget returns Result of number, text begin paragraph
++    give ui-provider-read-number with picture.handle, "image_width"
++end paragraph
++
++public image-height receives picture as Widget returns Result of number, text begin paragraph
++    give ui-provider-read-number with picture.handle, "image_height"
++end paragraph
++
++!!! Layout size in pixels for a text area, scroll area or image. Zero restores
++!!! the default; one zero side of an image follows its proportions.
++public set-requested-size receives control as Widget, width as number, height as number returns Result of boolean, text begin paragraph
++    consider ui-provider-set-number with control.handle, "request_width", width
++        when Result.Error holding failure then give Result.Error holding failure
++        when Result.Ok holding changed then give ui-success with (ui-provider-set-number with control.handle, "request_height", height)
++    end consider
++end paragraph
++
++!!! An offset past the end shows the end once the content is laid out.
++public set-scroll-position receives area as Widget, pixels as number returns Result of boolean, text begin paragraph
++    give ui-success with (ui-provider-set-number with area.handle, "scroll_y", pixels)
++end paragraph
++
++public scroll-position receives area as Widget returns Result of number, text begin paragraph
++    give ui-provider-read-number with area.handle, "scroll_y"
++end paragraph
++
++public scroll-limit receives area as Widget returns Result of number, text begin paragraph
++    give ui-provider-read-number with area.handle, "scroll_max"
++end paragraph
++
+ public show-window receives surface as Window returns Result of boolean, text begin paragraph
+     give ui-success with (ui-provider-set-number with surface.handle, "visible", 1)
+ end paragraph
+diff --git a/scripts/ci/macos-desktop.py b/scripts/ci/macos-desktop.py
+index 968ca47..8513411 100644
+--- a/scripts/ci/macos-desktop.py
++++ b/scripts/ci/macos-desktop.py
+@@ -86,7 +86,7 @@ def audit_ui(stdout, directory, sdk, helpers, common, deadline):
+         require(raw == reports[index], 'Interaction stdout differs from retained report')
+         records = ui.validate_appkit_interaction(raw, route, root / route, row['inputs'][0]['token'], row['parentPid'])
+         require(records == row['inputs'], 'Interaction responder records differ')
+-    return {'desktop_cases': 6, 'interaction_cases': 4, 'total_cases': 10,
++    return {'desktop_cases': 8, 'interaction_cases': 4, 'total_cases': 12,
+             'report': common.record(paths[0], deadline)}
+ 
+ 
+diff --git a/scripts/ci/test_macos_desktop.py b/scripts/ci/test_macos_desktop.py
+index 961bf08..2bf1373 100644
+--- a/scripts/ci/test_macos_desktop.py
++++ b/scripts/ci/test_macos_desktop.py
+@@ -111,7 +111,7 @@ class DesktopTests(unittest.TestCase):
+         desktop = dict(schema='nil.test.results.v1', errors=[], tests=[dict(name=name,
+             suite='nil.std.ui.gtk.desktop', route=route, status='passed', exitCode=77, signal=0, timedOut=False, cancelled=False)
+             for name in ('widgets_layout_and_model_binding', 'window_ownership_and_size_errors',
+-                         'dynamic_subtrees_and_effective_state') for route in ('vm', 'native')])
++                         'dynamic_subtrees_and_effective_state', 'text_areas_scrolling_and_images') for route in ('vm', 'native')])
+         reports = [desktop]
+         for route in ('vm', 'native'):
+             directory = root / route; directory.mkdir()
+@@ -123,7 +123,7 @@ class DesktopTests(unittest.TestCase):
+         path = root / 'report.json'; path.write_text(json.dumps(summary))
+         stdout = '\n'.join(json.dumps(row, indent=2) for row in reports)
+         audit = lambda: gate.audit_ui(stdout, parent, self.sdk, self.helpers, self.common, self.deadline)
+-        self.assertEqual(audit()['total_cases'], 10)
++        self.assertEqual(audit()['total_cases'], 12)
+         for mutate in (lambda value: value['routes'].pop(),
+                        lambda value: value['routes'][0].update(naturalCompletion=False),
+                        lambda value: value.update(compiler='/source/compiler')):
+diff --git a/tests/tools/test_windows_ui_display_contract.py b/tests/tools/test_windows_ui_display_contract.py
+index 6d2cd27..2201118 100644
+--- a/tests/tools/test_windows_ui_display_contract.py
++++ b/tests/tools/test_windows_ui_display_contract.py
+@@ -452,7 +452,7 @@ class OracleTests(unittest.TestCase):
+         return contract.validate_report(json.dumps(report), contract.DESKTOP_NAMES, ['vm', 'native'])
+ 
+     def test_exact_vm_native_matrix_accepts(self):
+-        self.assertEqual(len(self.check(self.report())['tests']), 6)
++        self.assertEqual(len(self.check(self.report())['tests']), 8)
+ 
+     def test_missing_native_case_rejects(self):
+         report = self.report()
+diff --git a/tests/tools/ui_display_contract.py b/tests/tools/ui_display_contract.py
+index e959c20..22d655e 100644
+--- a/tests/tools/ui_display_contract.py
++++ b/tests/tools/ui_display_contract.py
+@@ -271,7 +271,7 @@ def checked(command, env, timeout=180, capture_prefix=None):
+ 
+ def validate_desktop_report(report, llvm):
+     names = {'widgets_layout_and_model_binding', 'window_ownership_and_size_errors',
+-             'dynamic_subtrees_and_effective_state'}
++             'dynamic_subtrees_and_effective_state', 'text_areas_scrolling_and_images'}
+     routes = {'vm', 'native'} if llvm == 'ON' else {'vm'}
+     expected = {(name, 'nil.std.ui.gtk.desktop', route) for name in names for route in routes}
+     tests = report['tests']
+diff --git a/tests/tools/ui_intrinsic_contract.py b/tests/tools/ui_intrinsic_contract.py
+index e23cd46..54f0c44 100644
+--- a/tests/tools/ui_intrinsic_contract.py
++++ b/tests/tools/ui_intrinsic_contract.py
+@@ -43,6 +43,7 @@ def main():
+             'number-result': (imported + '@intrinsic("ui.v1.poll")\nfn provider(handle: i64) -> Result<bool,text>\n', 'exact UI ABI'),
+             'text-result': (imported + '@intrinsic("ui.v1.read_text")\nfn provider(handle: i64) -> Result<i64,text>\n', 'exact UI ABI'),
+             'error-payload': (imported + '@intrinsic("ui.v1.poll")\nfn provider(handle: i64) -> Result<i64,i64>\n', 'exact UI ABI'),
++            'image-result': (imported + '@intrinsic("ui.v1.set_image")\nfn provider(handle: i64, path: text) -> Result<bool,text>\n', 'exact UI ABI'),
+             'reference': (imported + '@intrinsic("ui.v1.read_text")\nfn provider(ref handle: i64) -> Result<text,text>\n', 'exact UI ABI'),
+             'default': (imported + '@intrinsic("ui.v1.read_text")\nfn provider(handle: i64 = 0) -> Result<text,text>\n', 'exact UI ABI'),
+             'variadic': (imported + '@intrinsic("ui.v1.read_text")\nfn provider(..handles: i64) -> Result<text,text>\n', 'exact UI ABI'),
+@@ -152,8 +153,15 @@ fn provider_available() -> flag
+ fn provider_text(handle: i64) -> Result<text,text>
+ @intrinsic("ui.v1.destroy_widget")
+ fn provider_destroy(handle: i64) -> Result<i64,text>
++@intrinsic("ui.v1.set_image")
++fn provider_image(handle: i64, path: text) -> Result<i64,text>
+ fn main() -> i32
+  let capability: bool = provider_available()
++ let pictured = provider_image(0, "unused.png")
++ match pictured
++  Result.Ok(status) -> return 7
++  Result.Error(message) -> println("checked image failure")
++ end match
+  let destroyed = provider_destroy(0)
+  match destroyed
+   Result.Ok(status) -> return 8
+@@ -176,7 +184,7 @@ end fn
+             if route != 'jit':
+                 command = [interpreter, '--no-ai', output] if route in ('text', 'binary') else [output]
+                 result = run(command)
+-            assert result.stdout == 'checked destroy failure\nchecked UI failure\n', (route, result.stdout, result.stderr)
++            assert result.stdout == 'checked image failure\nchecked destroy failure\nchecked UI failure\n', (route, result.stdout, result.stderr)
+     print(f'UI intrinsic ABI: {checks} checks passed')
+ 
+ 
+diff --git a/tests/tools/windows_ui_display_contract.py b/tests/tools/windows_ui_display_contract.py
+index 0a1d47e..f28aef8 100644
+--- a/tests/tools/windows_ui_display_contract.py
++++ b/tests/tools/windows_ui_display_contract.py
+@@ -30,7 +30,7 @@ EXPECTED_TITLES = {KEYBOARD_TITLE, CLOSE_TITLE}
+ WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_CHAR = 0x10, 0x100, 0x101, 0x102
+ VK_PACKET, VK_TAB, VK_SPACE = 0xE7, 0x09, 0x20
+ DESKTOP_NAMES = {'widgets_layout_and_model_binding', 'window_ownership_and_size_errors',
+-                 'dynamic_subtrees_and_effective_state'}
++                 'dynamic_subtrees_and_effective_state', 'text_areas_scrolling_and_images'}
+ INTERACTION_NAMES = {'keyboard_events', 'close_request'}
+ 
+ 
+diff --git a/tests/ui/gtk_desktop.matrix b/tests/ui/gtk_desktop.matrix
+index 6b88e7e..d5f9e9d 100644
+--- a/tests/ui/gtk_desktop.matrix
++++ b/tests/ui/gtk_desktop.matrix
+@@ -160,3 +160,50 @@ dynamic_subtrees_and_effective_state begin test
+     expect (require-ok of text, text with (widget-text with replacement), "new child") equals "new content"
+     evaluate require-ok of boolean, text with (close-window with surface), "close dynamic window"
+ end test
++
++expect-scroll-end receives surface as Window, area as Widget begin paragraph
++    variable attempts as number is 0
++    repeat while attempts is less than 400
++        evaluate require-ok of PendingEvent, text with (poll-event with surface), "poll scrolling window"
++        value limit is require-ok of number, text with (scroll-limit with area), "read scroll limit"
++        value position is require-ok of number, text with (scroll-position with area), "read scroll position"
++        when limit is greater than 0 and position equals limit then give nothing end when
++        evaluate sleep-ms with 5
++        set attempts to attempts plus 1
++    end repeat
++    evaluate panic with "the scroll area did not reach its end"
++end paragraph
++
++note suite "nil.std.ui.gtk.desktop"
++text_areas_scrolling_and_images begin test
++    value surface is require-ok of Window, text with (create-window with "NIL2 content controls", 420, 360), "create content window"
++    value root is window-root with surface
++    value notes is require-ok of Widget, text with (create-text-area with root, "first\nsecond"), "create text area"
++    value model is create-text-model with "one\n\nthree"
++    expect require-ok of boolean, text with (sync-text with notes, model), "sync changed lines"
++    expect not (require-ok of boolean, text with (sync-text with notes, model), "sync equal lines")
++    expect (require-ok of text, text with (widget-text with notes), "read lines") equals "one\n\nthree"
++    value area is require-ok of Widget, text with (create-scroll-area with root), "create scroll area"
++    evaluate require-ok of boolean, text with (set-requested-size with area, 0, 90), "request scroll height"
++    variable count as number is 0
++    repeat while count is less than 30
++        evaluate require-ok of Widget, text with (create-button with area, formatted "Row {count}"), "create row"
++        set count to count plus 1
++    end repeat
++    evaluate require-ok of boolean, text with (show-window with surface), "show content window"
++    evaluate require-ok of boolean, text with (set-scroll-position with area, 2147483647), "scroll to the end"
++    evaluate expect-scroll-end with surface, area
++    value last is require-ok of Widget, text with (create-button with area, "Last row"), "append row"
++    evaluate require-ok of boolean, text with (activate-widget with last), "activate row"
++    value click is next-event with surface
++    expect event-for with click, last
++
++    evaluate expect-ui-error of Widget with (create-image with root, "no-such-picture.png", "Missing")
++    evaluate expect-ui-error of boolean with (set-image with notes, "no-such-picture.png")
++    evaluate expect-ui-error of number with (image-width with notes)
++    evaluate expect-ui-error of number with (scroll-limit with notes)
++    evaluate expect-ui-error of boolean with (set-requested-size with last, 10, 10)
++    evaluate expect-ui-error of boolean with (set-scroll-position with area, -1)
++    evaluate require-ok of boolean, text with (close-window with surface), "close content window"
++    evaluate expect-ui-error of text with (widget-text with notes)
++end test
+diff --git a/tests/ui_content_provider_contract.hpp b/tests/ui_content_provider_contract.hpp
+new file mode 100644
+index 0000000..7222ca7
+--- /dev/null
++++ b/tests/ui_content_provider_contract.hpp
+@@ -0,0 +1,244 @@
++#pragma once
++#include "ui_runtime.hpp"
++#include <chrono>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace ui_content_contract {
++// 40x20 PNG and 16x24 baseline JPEG, each a single color.
++const unsigned char content_png[] = {
++    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
++    0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x14, 0x08, 0x02, 0x00, 0x00, 0x00, 0x70, 0x24, 0xe8,
++    0xec, 0x00, 0x00, 0x00, 0x24, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x38, 0x21, 0x27, 0x37,
++    0x20, 0x88, 0x61, 0xd4, 0xe2, 0x51, 0x8b, 0x47, 0x2d, 0x1e, 0xb5, 0x78, 0xd4, 0xe2, 0x51, 0x8b,
++    0x47, 0x2d, 0x1e, 0xb5, 0x78, 0xe4, 0x58, 0x0c, 0x00, 0x52, 0xe1, 0x2c, 0xae, 0x4e, 0xe1, 0x05,
++    0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
++};
++const unsigned char content_jpeg[] = {
++    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
++    0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x10, 0x0b, 0x0c, 0x0e, 0x0c, 0x0a, 0x10,
++    0x0e, 0x0d, 0x0e, 0x12, 0x11, 0x10, 0x13, 0x18, 0x28, 0x1a, 0x18, 0x16, 0x16, 0x18, 0x31, 0x23,
++    0x25, 0x1d, 0x28, 0x3a, 0x33, 0x3d, 0x3c, 0x39, 0x33, 0x38, 0x37, 0x40, 0x48, 0x5c, 0x4e, 0x40,
++    0x44, 0x57, 0x45, 0x37, 0x38, 0x50, 0x6d, 0x51, 0x57, 0x5f, 0x62, 0x67, 0x68, 0x67, 0x3e, 0x4d,
++    0x71, 0x79, 0x70, 0x64, 0x78, 0x5c, 0x65, 0x67, 0x63, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x11, 0x12,
++    0x12, 0x18, 0x15, 0x18, 0x2f, 0x1a, 0x1a, 0x2f, 0x63, 0x42, 0x38, 0x42, 0x63, 0x63, 0x63, 0x63,
++    0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63,
++    0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63,
++    0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0xff, 0xc0,
++    0x00, 0x11, 0x08, 0x00, 0x18, 0x00, 0x10, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11,
++    0x01, 0xff, 0xc4, 0x00, 0x15, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0xc4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xc4,
++    0x00, 0x16, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00, 0x05, 0x06, 0xff, 0xc4, 0x00, 0x14, 0x11, 0x01, 0x00, 0x00, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xda, 0x00, 0x0c,
++    0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0x90, 0x03, 0x40, 0x94, 0x00, 0x0f,
++    0xff, 0xd9,
++};
++
++// Files live in a private directory which is removed with the fixture.
++struct Files {
++  std::filesystem::path root;
++  Files() {
++    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
++    root = std::filesystem::temp_directory_path() / ("nil-ui-content-" + std::to_string(stamp));
++    std::filesystem::create_directory(root);
++  }
++  ~Files() { std::error_code ignored; std::filesystem::remove_all(root, ignored); }
++  std::string write(const std::string &name, const std::string &bytes) const {
++    const auto path = root / std::filesystem::u8path(name);
++    std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
++    return path.u8string();
++  }
++};
++} // namespace ui_content_contract
++
++// Text areas, scroll areas and images. The same public-provider assertions run
++// on GTK, Win32 and AppKit, so they compare behavior and never fonts.
++template <class Check>
++void ui_content_provider_contract(Check check) {
++  using namespace ui_content_contract;
++  ny::ui::Context context;
++  const auto ok = [&](const ny::ui::Result &result) {
++    check(static_cast<bool>(result), result.error.c_str()); return result.number;
++  };
++  const auto refused = [&](const ny::ui::Result &result, const char *fragment) {
++    check(result.error.find(fragment) != std::string::npos,
++          (std::string("expected '") + fragment + "', got '" + result.error + "'").c_str());
++  };
++  const auto read = [&](std::int64_t widget, const char *property) { return ok(context.read_number(widget, property)); };
++  const auto await = [&](std::int64_t window, auto condition, const char *message) {
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
++    bool passed = false;
++    do {
++      check(ok(context.poll(window)) == 0, "layout and setters must not produce control events");
++      if (condition()) { passed = true; break; }
++      std::this_thread::sleep_for(std::chrono::milliseconds(5));
++    } while (std::chrono::steady_clock::now() < deadline);
++    check(passed, message);
++  };
++
++  // A toolkit may leave a framed control's own border out of its content size.
++  const auto near_size = [](std::int64_t value, std::int64_t expected) {
++    return value <= expected && value >= expected - 6;
++  };
++
++  // Multi-line text.
++  const auto window = ok(context.window("NIL text area contract", 480, 400));
++  const auto area = ok(context.widget("text_area", window, "first\r\nsecond\rthird\n"));
++  check(read(area, "kind") == 8, "text area kind code");
++  check(context.read_text(area).text == "first\nsecond\nthird\n", "initial line endings become single newlines");
++  const std::string lines = "na\xc3\xafve \xf0\x9f\x8c\x8d\n\n  indented\tcolumn";
++  ok(context.set_text(area, lines));
++  check(context.read_text(area).text == lines, "empty lines, tabs and UTF-8 survive a round trip");
++  ok(context.set_text(area, ""));
++  check(context.read_text(area).text.empty(), "a text area can be emptied");
++  // Ordinary lines: wrapping one enormous line is quadratic in some toolkits.
++  std::string longest;
++  while (longest.size() < 262144) longest += std::string(63, 'x') + "\n";
++  ok(context.set_text(area, longest));
++  check(context.read_text(area).text == longest, "the longest accepted text is stored completely");
++  refused(context.set_text(area, longest + "x"), "262144");
++  refused(context.widget("text_area", window, longest + "x"), "262144");
++  check(context.read_text(area).text == longest, "a refused text leaves the previous one");
++  ok(context.set_text(area, lines));
++  refused(context.activate(area), "activate requires");
++  refused(context.widget("label", area, "child"), "parent must");
++  refused(context.set_number(area, "spacing", 2), "spacing requires");
++  refused(context.set_number(area, "scroll_y", 0), "requires a scroll area");
++  refused(context.set_number(area, "request_height", 16385), "between 0 and 16384");
++  ok(context.set_number(area, "request_height", 150));
++  ok(context.set_number(window, "visible", 1));
++  await(window, [&] { return near_size(read(area, "height"), 150) && near_size(read(area, "width"), read(window, "width")); },
++        "a text area takes its requested height and fills its column");
++  ok(context.set_number(area, "request_height", 0));
++  await(window, [&] { const auto height = read(area, "height"); return height > 0 && height < 120; },
++        "a zero request restores the default height");
++  ok(context.set_number(area, "focus", 1));
++  await(window, [&] { return read(area, "focus") == 1; }, "a text area receives keyboard focus");
++  ok(context.set_number(area, "sensitive", 0));
++  check(read(area, "effective_sensitive") == 0, "a text area can be disabled");
++  ok(context.set_text(area, "changed while disabled"));
++  check(context.read_text(area).text == "changed while disabled", "a disabled text area still accepts model updates");
++  ok(context.close(window));
++  refused(context.read_text(area), "closed");
++
++  const auto label_window = ok(context.window("NIL label lines contract", 300, 300));
++  const auto single = ok(context.widget("label", label_window, "one"));
++  const auto several = ok(context.widget("label", label_window, "one\ntwo\nthree"));
++  ok(context.set_number(label_window, "visible", 1));
++  await(label_window, [&] { return read(single, "height") > 0 && read(several, "height") > 2 * read(single, "height"); },
++        "a label is tall enough for each of its lines");
++  ok(context.close(label_window));
++
++  // Scrolling.
++  const auto list_window = ok(context.window("NIL scroll area contract", 360, 300));
++  const auto list = ok(context.widget("scroll", list_window, ""));
++  const auto after = ok(context.widget("label", list_window, "below the list"));
++  check(read(list, "kind") == 9, "scroll area kind code");
++  refused(context.set_text(list, "text"), "container");
++  refused(context.set_number(list, "focus", 1), "focus");
++  refused(context.set_number(list, "scroll_y", -1), "scroll position");
++  refused(context.set_number(list, "scroll_max", 1), "read-only");
++  refused(context.read_number(after, "scroll_max"), "requires a scroll area");
++  refused(context.set_number(after, "request_width", 10), "requested size requires");
++  ok(context.set_number(list, "request_height", 120));
++  ok(context.set_number(list, "spacing", 4));
++  std::vector<std::int64_t> rows;
++  for (int index = 0; index < 40; ++index)
++    rows.push_back(ok(context.widget("button", list, "Row " + std::to_string(index))));
++  check(read(rows.back(), "parent") == list, "children belong to the scroll area");
++  ok(context.set_number(list_window, "visible", 1));
++  await(list_window, [&] { return read(list, "height") == 120 && read(list, "scroll_max") > 0; },
++        "long content scrolls inside the requested height");
++  check(read(list, "scroll_y") == 0, "scrolling starts at the top");
++  const auto row_height = read(rows.front(), "height");
++  check(row_height > 0 && read(list, "scroll_max") >= 40 * row_height + 39 * 4 - 120,
++        "the limit covers every row and its spacing");
++  check(read(rows.front(), "width") > 200, "rows fill the visible width");
++  ok(context.set_number(list, "scroll_y", 57));
++  await(list_window, [&] { return read(list, "scroll_y") == 57; }, "an exact offset is applied");
++  ok(context.set_number(list, "scroll_y", 2147483647));
++  await(list_window, [&] { return read(list, "scroll_y") == read(list, "scroll_max"); },
++        "an offset past the end stops at the end");
++  // Appending and asking for the end must include the new row, although no
++  // frame has been laid out between the two calls.
++  const auto before = read(list, "scroll_max");
++  rows.push_back(ok(context.widget("button", list, "Appended")));
++  ok(context.set_number(list, "scroll_y", 2147483647));
++  await(list_window, [&] { return read(list, "scroll_max") >= before + row_height + 4 &&
++      read(list, "scroll_y") == read(list, "scroll_max"); }, "a list can follow appended rows");
++  for (std::size_t index = 3; index < rows.size(); ++index) ok(context.destroy_widget(rows[index]));
++  await(list_window, [&] { return read(list, "scroll_max") == 0 && read(list, "scroll_y") == 0; },
++        "removing rows returns to content which fits");
++  ok(context.activate(rows.front()));
++  auto event = ok(context.poll(list_window));
++  for (int attempt = 0; !event && attempt < 200; ++attempt) {
++    std::this_thread::sleep_for(std::chrono::milliseconds(5));
++    event = ok(context.poll(list_window));
++  }
++  check(event && ok(context.event_number(event, "target")) == rows.front(), "controls inside a scroll area send events");
++  ok(context.release_event(event));
++  ok(context.set_number(list, "vexpand", 1));
++  await(list_window, [&] { return read(list, "height") > 200; }, "a scroll area can take the remaining height");
++  const auto nested = ok(context.widget("scroll", list, ""));
++  const auto inner = ok(context.widget("label", nested, "nested"));
++  ok(context.destroy_widget(list));
++  refused(context.read_text(inner), "closed");
++  check(context.read_text(after).text == "below the list", "siblings survive a removed scroll area");
++  ok(context.close(list_window));
++
++  // Images.
++  const Files files;
++  const std::string png(reinterpret_cast<const char *>(content_png), sizeof content_png);
++  const std::string jpeg(reinterpret_cast<const char *>(content_jpeg), sizeof content_jpeg);
++  auto huge = png; huge[16] = 0x7f;
++  auto wide = png; wide[18] = 0x20; wide[19] = 0x01; // 8193 pixels.
++  const auto image_window = ok(context.window("NIL image contract", 400, 300));
++  const auto row = ok(context.widget("row", image_window, ""));
++  const auto picture = ok(context.widget("image", row, "A red rectangle"));
++  check(read(picture, "kind") == 10 && read(picture, "image_width") == 0, "a new image has no picture");
++  check(context.read_text(picture).text == "A red rectangle", "an image keeps its description");
++  refused(context.set_image(row, "unused.png"), "requires an image");
++  refused(context.set_image(picture, ""), "path");
++  refused(context.set_image(picture, (files.root / "missing.png").u8string()), "does not exist");
++  refused(context.set_image(picture, files.root.u8string()), "regular file");
++  refused(context.set_image(picture, files.write("text.png", "not an image at all, only text")), "PNG or JPEG");
++  refused(context.set_image(picture, files.write("empty.png", "")), "PNG or JPEG");
++  refused(context.set_image(picture, files.write("huge.png", huge)), "dimensions");
++  refused(context.set_image(picture, files.write("wide.png", wide)), "dimensions");
++  const auto good = files.write("caf\xc3\xa9 red.png", png);
++  ok(context.set_image(picture, good));
++  check(read(picture, "image_width") == 40 && read(picture, "image_height") == 20, "image dimensions");
++  refused(context.set_image(picture, files.write("header-only.png", png.substr(0, 33))), "decoded");
++  check(read(picture, "image_width") == 40, "a refused file keeps the previous picture");
++  ok(context.set_number(picture, "hexpand", 0));
++  ok(context.set_number(image_window, "visible", 1));
++  await(image_window, [&] { return read(picture, "width") == 40 && read(picture, "height") == 20; },
++        "an image takes its own size");
++  ok(context.set_number(picture, "request_width", 100));
++  await(image_window, [&] { return read(picture, "width") == 100 && read(picture, "height") == 50; },
++        "one requested side keeps the proportions");
++  ok(context.set_image(picture, files.write("blue.jpg", jpeg)));
++  check(read(picture, "image_width") == 16 && read(picture, "image_height") == 24, "a JPEG replaces the PNG");
++  await(image_window, [&] { return read(picture, "width") == 100 && read(picture, "height") == 150; },
++        "a replaced picture updates the layout");
++  ok(context.set_text(picture, "A blue rectangle"));
++  check(context.read_text(picture).text == "A blue rectangle", "a description can change");
++  refused(context.read_number(row, "image_width"), "require an image");
++  // A wide column must not scale the picture past its requested height.
++  const auto banner = ok(context.widget("image", image_window, "Banner"));
++  ok(context.set_image(banner, good));
++  ok(context.set_number(banner, "request_height", 30));
++  await(image_window, [&] { return read(banner, "height") == 30 && read(banner, "width") == read(image_window, "width"); },
++        "an image keeps its requested height while it fills a column");
++  ok(context.destroy_widget(picture));
++  for (int index = 0; index < 8; ++index) {
++    const auto repeated = ok(context.widget("image", row, ""));
++    ok(context.set_image(repeated, good));
++  }
++  ok(context.close(image_window));
++}
+diff --git a/tests/ui_runtime_appkit_tests.mm b/tests/ui_runtime_appkit_tests.mm
+index 70813f7..fb6faff 100644
+--- a/tests/ui_runtime_appkit_tests.mm
++++ b/tests/ui_runtime_appkit_tests.mm
+@@ -16,6 +16,7 @@
+ // provider to be used.
+ #include "ui_runtime.hpp"
+ #include "ui_layout_provider_contract.hpp"
++#include "ui_content_provider_contract.hpp"
+ 
+ #include <iostream>
+ #include <string>
+@@ -386,12 +387,12 @@ int main(int argc, char **argv) {
+   if (mode == "--display") {
+     require(desktop, "--display requires a window server session");
+     contract();
+-    ui_layout_provider_contract(require);
++    ui_layout_provider_contract(require); ui_content_provider_contract(require);
+     interaction_state_contract();
+     std::cout << "UI runtime: " << checks << " checks passed (--display)\n";
+     return 0;
+   }
+-  if (desktop) { contract(); interaction_state_contract(); ui_layout_provider_contract(require); }
++  if (desktop) { contract(); interaction_state_contract(); ui_layout_provider_contract(require); ui_content_provider_contract(require); }
+   else {
+     ny::ui::Context context;
+     rejected(context.window("no session", 320, 240), "window server",
+diff --git a/tests/ui_runtime_tests.cpp b/tests/ui_runtime_tests.cpp
+index cbd4b7d..0baa79f 100644
+--- a/tests/ui_runtime_tests.cpp
++++ b/tests/ui_runtime_tests.cpp
+@@ -4,6 +4,7 @@
+  */
+ #include "ui_runtime.hpp"
+ #include "ui_layout_provider_contract.hpp"
++#include "ui_content_provider_contract.hpp"
+ #include "ui_registry_observer.hpp"
+ 
+ #include <chrono>
+@@ -469,7 +470,7 @@ int main(int argc, char **argv) {
+     if (mode == "--darwin-mixed-provider") preload_mixed_provider();
+ #endif
+     basic_validation();
+-    if (mode == "--display") { display_tests(); ui_layout_provider_contract(require); }
++    if (mode == "--display") { display_tests(); ui_layout_provider_contract(require); ui_content_provider_contract(require); }
+     else if (mode == "--no-display") no_display();
+     else if (mode == "--noninteractive-display") noninteractive_display();
+     else if (mode == "--darwin-worker-first") {
+diff --git a/tests/ui_runtime_win32_tests.cpp b/tests/ui_runtime_win32_tests.cpp
+index bb400c6..4c05586 100644
+--- a/tests/ui_runtime_win32_tests.cpp
++++ b/tests/ui_runtime_win32_tests.cpp
+@@ -15,6 +15,7 @@
+ // creation is refused, so the same test is meaningful in a service session.
+ #include "ui_runtime.hpp"
+ #include "ui_layout_provider_contract.hpp"
++#include "ui_content_provider_contract.hpp"
+ 
+ #include <cstring>
+ #include <iostream>
+@@ -316,12 +317,12 @@ int main(int argc, char **argv) {
+   if (mode == "--display") {
+     require(desktop, "--display requires an interactive window station");
+     contract();
+-    ui_layout_provider_contract(require);
++    ui_layout_provider_contract(require); ui_content_provider_contract(require);
+     input_probe(false);
+     std::cout << "UI runtime: " << checks << " checks passed (--display)\n";
+     return 0;
+   }
+-  if (desktop) { contract(); ui_layout_provider_contract(require); }
++  if (desktop) { contract(); ui_layout_provider_contract(require); ui_content_provider_contract(require); }
+   else {
+     // A service session has no desktop: creation must fail, and say why.
+     ny::ui::Context context;

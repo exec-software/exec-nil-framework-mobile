@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check nil.std.ui on one Android device.
 
-Runs the framework's own desktop suite, then drives the counter example with
-real touch and keyboard input. Needs an unlocked screen and takes it over for
+Runs the framework's own desktop suite, then drives the counter and notes
+examples with real touch and keyboard input. Needs an unlocked screen and takes it over for
 about a minute. Device settings are not changed.
 """
 import argparse
@@ -53,13 +53,15 @@ class Device:
     def running(self, identifier):
         return bool(self.shell(f"pidof {identifier} || true").strip())
 
-    def screen(self, identifier):
-        """Maps each control's text to its attributes."""
+    def nodes(self, identifier):
         self.shell("uiautomator dump /sdcard/nil-mobile-ui.xml >/dev/null 2>&1; true")
         text = self.shell("cat /sdcard/nil-mobile-ui.xml; rm -f /sdcard/nil-mobile-ui.xml")
         tree = ElementTree.fromstring(text[text.index("<?xml"):].strip().encode())
-        return {node.get("text"): node for node in tree.iter("node")
-                if node.get("package") == identifier and node.get("text")}
+        return [node for node in tree.iter("node") if node.get("package") == identifier]
+
+    def screen(self, identifier):
+        """Maps each control's text to its attributes."""
+        return {node.get("text"): node for node in self.nodes(identifier) if node.get("text")}
 
     def tap(self, node):
         left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
@@ -146,16 +148,69 @@ def counter(tools, device, abis):
     return failures
 
 
+def notes(tools, device, abis):
+    failures = 0
+    project = nilmobile.Project(ROOT / "examples/notes", tools)
+    identifier = tools.read(project.root / "nil.mobile.nildata")["identifier"]
+    device.install(nilmobile.build_android(project, abis, False))
+
+    def check(name, condition):
+        nonlocal failures
+        passed = bool(wait(condition))
+        failures += not passed
+        print(f"{'ok  ' if passed else 'FAIL'} notes: {name}")
+
+    def described(text):
+        return [node for node in device.nodes(identifier) if node.get("content-desc") == text]
+
+    def editor():
+        return next(node for node in device.nodes(identifier) if node.get("class") == "android.widget.EditText")
+
+    device.start(identifier)
+    check("the packaged picture is shown", lambda: described("A notebook"))
+    check("an empty draft cannot be saved", lambda: device.screen(identifier)["Save note"].get("enabled") == "false")
+    # A screen dump takes seconds, and these controls do not move.
+    draft, save = editor(), device.screen(identifier)["Save note"]
+    for number in range(1, 8):
+        device.tap(draft)
+        device.shell(f"input text milk{number}; input keyevent KEYCODE_ENTER; input text bread")
+        time.sleep(0.5)
+        device.tap(save)
+        time.sleep(0.5)
+    check("the newest note is shown with both lines", lambda: "milk7\nbread" in device.screen(identifier))
+    check("saving empties the editor", lambda: editor().get("text") == "")
+    check("older notes have scrolled away", lambda: "Note 1" not in device.screen(identifier))
+    device.shell("input keyevent KEYCODE_BACK")  # Closes the keyboard, if one opened.
+    time.sleep(1)
+    if not device.running(identifier):
+        print("note notes: no on-screen keyboard; the drag check was skipped")
+        return failures
+    area = next(node for node in device.nodes(identifier)
+                if node.get("class") == "android.widget.ScrollView" and node.get("scrollable") == "true")
+    left, top, right, bottom = map(int, re.findall(r"\d+", area.get("bounds")))
+    middle = (left + right) // 2
+    for _ in range(6):
+        device.shell(f"input swipe {middle} {top + 20} {middle} {bottom - 20} 200")
+    check("dragging the list returns to the first note", lambda: "Note 1" in device.screen(identifier))
+    device.tap(device.screen(identifier)["Close"])
+    check("its Close button ends it", lambda: not device.running(identifier))
+    return failures
+
+
+PARTS = {"suite": framework_suite, "counter": counter, "notes": notes}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True)
     parser.add_argument("--abi", action="append", choices=sorted(nilmobile.TRIPLES))
+    parser.add_argument("--part", action="append", choices=PARTS, help="run only this part; may be repeated")
     args = parser.parse_args()
     tools = nilmobile.Toolchain()
     tools.android()
     device = Device(tools, nilmobile.pick_device(tools, args.device))
     abis = args.abi or list(nilmobile.TRIPLES)
-    return 1 if framework_suite(tools, device, abis) + counter(tools, device, abis) else 0
+    return 1 if sum(PARTS[part](tools, device, abis) for part in args.part or PARTS) else 0
 
 
 if __name__ == "__main__":

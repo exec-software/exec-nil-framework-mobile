@@ -204,6 +204,11 @@ def build_android(project: Project, abis: list[str], release: bool, options: tup
             for abi, library in libraries.items():
                 # Stored, not deflated: Android maps it straight from the APK.
                 package.write(library.result(), f"lib/{abi}/libnilapp.so", zipfile.ZIP_STORED)
+            # The app copies these to its working directory, so a program reads
+            # "assets/..." by the same relative path as in its project.
+            for path in sorted((project.root / "assets").rglob("*")):
+                if path.is_file():
+                    package.write(path, path.relative_to(project.root).as_posix(), zipfile.ZIP_DEFLATED)
 
     suffix = "release-unsigned" if release else "debug"
     output = work / f"{project.name}-{suffix}.apk"
@@ -288,7 +293,7 @@ def main() -> int:
             output = build_desktop(project)
             if args.command == "run":
                 sys.stdout.flush()
-                return subprocess.run([output]).returncode
+                return subprocess.run([output.resolve()], cwd=project.root).returncode
         else:
             if args.command == "run":
                 project.tools.android()

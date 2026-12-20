@@ -2,6 +2,8 @@ package software.exec.nilmobile;
 
 import android.content.Context;
 import android.content.MutableContextWrapper;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -14,6 +16,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -31,9 +34,12 @@ import java.util.concurrent.FutureTask;
  * The main thread never waits for the program, so the two cannot deadlock.
  */
 final class Ui {
-    private static final int LABEL = 4, BUTTON = 5, ENTRY = 6, CHECKBOX = 7;
+    private static final int LABEL = 4, BUTTON = 5, ENTRY = 6, CHECKBOX = 7,
+        TEXT_AREA = 8, SCROLL = 9, IMAGE = 10;
     private static final int CLICKED = 1, TEXT_CHANGED = 2, TOGGLED = 3, CLOSE_REQUESTED = 4;
-    private static final int MAX_ENTRY = 16384;
+    private static final int MAX_ENTRY = 16384, MAX_AREA = 262144;
+    /** Android refuses to draw bitmaps near 100 MB, and many GPUs larger textures. */
+    private static final int MAX_DRAWN_SIDE = 4096;
     private static final float TEXT_SIZE = 16; // Scaled with the user's font setting.
 
     private static final class Window {
@@ -125,6 +131,9 @@ final class Ui {
                 case BUTTON -> view = new Button(context);
                 case ENTRY -> view = new EditText(context);
                 case CHECKBOX -> view = new CheckBox(context);
+                case TEXT_AREA -> view = new EditText(context);
+                case SCROLL -> view = new ScrollArea(context);
+                case IMAGE -> view = new ImageView(context);
                 default -> view = new Box(context, kind);
             }
             if (view instanceof TextView control) {
@@ -142,10 +151,27 @@ final class Ui {
             }
             if (view instanceof CheckBox box)
                 box.setOnCheckedChangeListener((b, checked) -> { if (!quiet) event(handle, TOGGLED, checked, null); });
+            if (view instanceof ImageView picture) {
+                picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                picture.setContentDescription(text);
+            }
             if (view instanceof EditText entry) {
-                entry.setInputType(InputType.TYPE_CLASS_TEXT);
-                entry.setMinEms(8);
-                entry.setFilters(new InputFilter[] {Ui::limit});
+                boolean lines = kind == TEXT_AREA;
+                entry.setInputType(InputType.TYPE_CLASS_TEXT | (lines ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0));
+                if (lines) {
+                    entry.setGravity(Gravity.TOP | Gravity.START);
+                    entry.setVerticalScrollBarEnabled(true);
+                    // Let a long text scroll inside its area before the window does.
+                    entry.setOnTouchListener((v, touch) -> {
+                        if (touch.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                                && (v.canScrollVertically(1) || v.canScrollVertically(-1)))
+                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                        return false;
+                    });
+                } else entry.setMinEms(8);
+                int most = lines ? MAX_AREA : MAX_ENTRY;
+                entry.setFilters(new InputFilter[] {(added, start, end, old, from, to) ->
+                    limit(added, start, end, old, from, to, most)});
                 entry.addTextChangedListener(new TextWatcher() {
                     @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
                     @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
@@ -157,8 +183,7 @@ final class Ui {
             view.setEnabled(enabled);
             Box.Slot slot = new Box.Slot();
             slot.row = row;
-            Window window = windows.get(parent);
-            (window != null ? window.root : (Box) view(parent)).addView(view, slot);
+            box(parent).addView(view, slot);
             views.put(handle, view);
             return 1L;
         });
@@ -171,16 +196,53 @@ final class Ui {
     }
 
     /** Refuses an insertion that would pass the contract's limit in code points. */
-    private static CharSequence limit(CharSequence added, int start, int end, android.text.Spanned old, int from, int to) {
+    private static CharSequence limit(CharSequence added, int start, int end, android.text.Spanned old, int from, int to,
+                                      int most) {
         int length = Character.codePointCount(old, 0, old.length()) - Character.codePointCount(old, from, to)
             + Character.codePointCount(added, start, end);
-        return length > MAX_ENTRY ? old.subSequence(from, to) : null;
+        return length > most ? old.subSequence(from, to) : null;
     }
 
     private static View view(long handle) {
         View view = views.get(handle);
         if (view == null) throw new IllegalStateException("no view for handle " + handle);
         return view;
+    }
+
+    /** The layout which holds a container's children. */
+    private static Box box(long handle) {
+        Window window = windows.get(handle);
+        if (window != null) return window.root;
+        View view = view(handle);
+        return view instanceof ScrollArea area ? area.content : (Box) view;
+    }
+
+    /** Sets the size a text area, scroll area or image asks its container for. */
+    static long size(long handle, int width, int height) throws Exception {
+        return call(() -> {
+            View view = view(handle);
+            Box.Slot slot = (Box.Slot) view.getLayoutParams();
+            slot.fixedWidth = Math.round(width * density());
+            slot.fixedHeight = Math.round(height * density());
+            view.requestLayout();
+            return 1L;
+        });
+    }
+
+    /** Shows an encoded picture. Returns 0, keeping the old one, if it cannot be decoded. */
+    static long image(long handle, byte[] encoded, int width, int height) throws Exception {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inScaled = false;
+        options.inSampleSize = 1;
+        while (Math.max(width, height) / options.inSampleSize > MAX_DRAWN_SIDE) options.inSampleSize *= 2;
+        Bitmap bitmap;
+        try { bitmap = BitmapFactory.decodeByteArray(encoded, 0, encoded.length, options); }
+        catch (OutOfMemoryError error) { return 0; }
+        if (bitmap == null) return 0;
+        return call(() -> {
+            ((ImageView) view(handle)).setImageBitmap(bitmap);
+            return 1L;
+        });
     }
 
     static long place(long handle, int column, int row, int columns, int rows) throws Exception {
@@ -200,6 +262,10 @@ final class Ui {
             if (window != null) {
                 window.title = text;
                 present();
+                return 1L;
+            }
+            if (view(handle) instanceof ImageView picture) {
+                picture.setContentDescription(text);
                 return 1L;
             }
             TextView view = (TextView) view(handle);
@@ -238,7 +304,7 @@ final class Ui {
                     try { ((CheckBox) view).setChecked(value == 1); } finally { quiet = false; }
                     return 1L;
                 }
-                case 5 -> { ((Box) view).setSpacing(pixels(value)); return 1L; }
+                case 5 -> { box(handle).setSpacing(pixels(value)); return 1L; }
                 case 6 -> params.setMarginStart(pixels(value));
                 case 7 -> params.setMarginEnd(pixels(value));
                 case 8 -> params.topMargin = pixels(value);
@@ -250,6 +316,7 @@ final class Ui {
                         && (view instanceof EditText ? view.requestFocus() : view.requestFocusFromTouch());
                     return taken ? 1L : 0L;
                 }
+                case 13 -> { ((ScrollArea) view).request(Math.round(value * density())); return 1L; }
                 default -> throw new IllegalArgumentException("property " + property);
             }
             view.setLayoutParams(params);
@@ -267,6 +334,8 @@ final class Ui {
                 case 11: case 12:
                     if (!view.isLaidOut()) return -1L;
                     return (long) Math.round((property == 11 ? view.getWidth() : view.getHeight()) / density());
+                case 13: return (long) Math.round(view.getScrollY() / density());
+                case 14: return (long) Math.round(((ScrollArea) view).limit() / density());
                 default: throw new IllegalArgumentException("property " + property);
             }
         });

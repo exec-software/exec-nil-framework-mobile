@@ -3,6 +3,7 @@ package software.exec.nilmobile;
 import android.content.Context;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 
 /**
  * A row, column or grid. The framework's shared algorithm allocates each axis;
@@ -18,6 +19,8 @@ final class Box extends ViewGroup {
         /** Null inherits the request of visible descendants. */
         Boolean horizontal, vertical;
         int x, y, width, height;
+        /** Set by the program or a default, for views whose content gives no useful size. */
+        int fixedWidth = -1, fixedHeight = -1;
 
         Slot() { super(WRAP_CONTENT, WRAP_CONTENT); }
         int sides() { return getMarginStart() + getMarginEnd(); }
@@ -49,7 +52,8 @@ final class Box extends ViewGroup {
         if (view.getVisibility() == GONE) return false;
         Boolean local = horizontal ? slot(view).horizontal : slot(view).vertical;
         if (local != null) return local;
-        if (view instanceof Box box)
+        Box box = view instanceof Box direct ? direct : view instanceof ScrollArea area ? area.content : null;
+        if (box != null)
             for (int i = 0; i < box.getChildCount(); i++)
                 if (expands(box.getChildAt(i), horizontal)) return true;
         return false;
@@ -90,6 +94,9 @@ final class Box extends ViewGroup {
             if (child.getVisibility() == GONE) continue;
             int width;
             if (child instanceof Box box) width = box.naturalWidth();
+            else if (child instanceof ScrollArea area)
+                width = Math.max(area.content.naturalWidth(), slot(child).fixedWidth);
+            else if (slot(child).fixedWidth >= 0) width = slot(child).fixedWidth;
             else {
                 child.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
                 width = child.getMeasuredWidth();
@@ -117,6 +124,12 @@ final class Box extends ViewGroup {
             int inner = Math.max(0, slot.width - slot.sides());
             int height;
             if (child instanceof Box box) height = box.naturalHeight(inner);
+            else if (slot.fixedHeight >= 0) {
+                height = slot.fixedHeight;
+                // A picture wider than the screen shrinks in proportion.
+                if (child instanceof ImageView && inner < slot.fixedWidth)
+                    height = Math.round(height * ((float) inner / slot.fixedWidth));
+            }
             else {
                 child.measure(exactly(inner), MeasureSpec.UNSPECIFIED);
                 height = child.getMeasuredHeight();

@@ -1,0 +1,8 @@
+nildata 1
+object
+  schema is "nil.mobile.v1"
+  identifier is "software.exec.nilmobile.notes"
+  label is "Notes"
+  versionCode is 1
+  versionName is "0.1.0"
+end object

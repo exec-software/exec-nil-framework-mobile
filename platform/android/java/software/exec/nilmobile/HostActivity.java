@@ -1,6 +1,7 @@
 package software.exec.nilmobile;
 
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 import android.graphics.Insets;
@@ -18,6 +19,14 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+
+import java.io.File;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.Collections;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * Runs the NIL program once per process. Shows its topmost nil.std.ui window,
@@ -80,7 +89,31 @@ public final class HostActivity extends Activity {
             String[] arguments = given == null ? new String[0] : given;
             // The main thread belongs to Android; the program gets its own,
             // with the stack size a desktop main thread would have.
-            new Thread(null, () -> finished(run(files, arguments, Ui.class)), "nil-main", 8L << 20).start();
+            new Thread(null, () -> finished(unpack() ? run(files, arguments, Ui.class) : 70), "nil-main", 8L << 20).start();
+        }
+    }
+
+    /** Copies the project's assets to the working directory once per installed version. */
+    private boolean unpack() {
+        File files = getFilesDir();
+        SharedPreferences state = getSharedPreferences("nil-host", MODE_PRIVATE);
+        try (ZipFile apk = new ZipFile(getPackageCodePath())) {
+            long version = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+            if (state.getLong("assets", 0) == version) return true;
+            for (ZipEntry entry : Collections.list(apk.entries())) {
+                if (entry.isDirectory() || !entry.getName().startsWith("assets/")) continue;
+                File target = new File(files, entry.getName());
+                Files.createDirectories(target.getParentFile().toPath());
+                try (InputStream input = apk.getInputStream(entry)) {
+                    Files.copy(input, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            state.edit().putLong("assets", version).commit();
+            return true;
+        } catch (Exception error) {
+            android.util.Log.e("nilapp", "assets could not be unpacked", error);
+            append("The application's files could not be unpacked: " + error.getMessage() + "\n");
+            return false;
         }
     }
 
