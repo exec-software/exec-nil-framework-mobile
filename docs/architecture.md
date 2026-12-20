@@ -31,9 +31,9 @@ without reinstalling it.
 | Runtime behavior of the shared standard library | NIL Framework |
 | Packaging, lifecycle, permissions, touch, sensors | this repository |
 
-The first framework change is `nilassembler --target`, carried in
-`patches/framework/`. The backend previously assumed the machine it ran on in
-exactly one place.
+The first framework change was `nilassembler --target`. The backend had assumed
+the machine it ran on in exactly one place. It, the controls added for parity,
+and the games module are now part of the framework itself.
 
 ## Packaging without Gradle
 

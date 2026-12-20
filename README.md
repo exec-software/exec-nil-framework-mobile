@@ -75,8 +75,10 @@ the script builds the SDK locally, together with an Android runtime per ABI.
 Android tools are not pinned: `nilmobile` uses the newest platform,
 build-tools and NDK installed. Update them with `sdkmanager --update`.
 
-`patches/framework/` holds changes the framework does not have yet. The script
-applies them to its private clone and skips any that a release already contains.
+Everything this project needs from the framework is in the framework itself.
+If a change is ever needed before a release has it, a patch in
+`patches/framework/` is applied to the script's own clone, and skipped once a
+release contains it.
 
 ## License
 

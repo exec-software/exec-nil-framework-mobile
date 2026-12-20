@@ -87,8 +87,8 @@ full test suite.
   lists, sliders, progress bars, separators, images, rows, columns, grids and
   scroll areas, with menus, message and file dialogs, and the clipboard. No
   tabs, tables, nested menus, date pickers, horizontal scrolling or drawing.
-- Everything from text areas on comes from framework changes that are not in a
-  release yet; `patches/framework/` carries them.
+- Everything from text areas on, and games, are in the framework's master but
+  not yet in a release, so `framework-revision.txt` pins a master commit.
 - Programs poll for events, and keep polling in the background until Android
   suspends them.
 - NIL 1.0.0 supports sockets and secure random bytes only in its virtual
