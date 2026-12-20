@@ -376,6 +376,7 @@ def lantern(tools, device, abis):
         return lambda: not Canvas(device).near(x, 388, night) and Canvas(device).near(960 - x, 388, night)
 
     device.install(nilmobile.build_android(nilmobile.Project(ROOT / "examples/lantern", tools), abis, False))
+    since = device.clock()
     device.start(identifier)
     time.sleep(2)
     # Android explains full screen once per device, over the game.
@@ -397,7 +398,7 @@ def lantern(tools, device, abis):
     check("in the same process", lambda: device.shell(f"pidof {identifier}") == before)
     device.shell("input keyevent KEYCODE_BACK")
     check("Back ends it", lambda: not device.running(identifier))
-    log = device.shell("logcat -d -t 400 -s nilapp AndroidRuntime:E")
+    log = device.log(since)
     check("without an error", lambda: "[exited with 0]" in log and "FATAL" not in log)
     return failures
 

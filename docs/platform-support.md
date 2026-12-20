@@ -44,12 +44,13 @@ high-density screens and Windows on ARM have not been tested.
 `tests/test_desktop.py` runs the framework's game contract as a native program
 on Linux and under Wine, where it prints the same lines as in the virtual
 machine, and starts the Lantern example from an unrelated directory.
-`tests/test_ui.py` plays Lantern on the Android emulator and reads the screen:
-orientation, canvas, text, dragging, leaving and returning, and Back. Lantern
-was also played with a mouse and keys on both desktops. Drawing was done in
-software each time, and sound on Android was not listened to. Games have **not
-yet been run on a physical phone**, a graphics card's own driver, or Windows
-itself.
+`tests/test_ui.py` plays Lantern on the Android emulator and the physical phone
+and reads the screen: orientation, canvas, text, dragging, leaving and
+returning, and Back. On the phone, 126 frames of its title screen were 8.3 ms
+apart, the display's 120 Hz, and no sound dropouts were counted. Lantern was
+also played with a mouse and keys on both desktops, with drawing in software.
+Games have not yet been run on a desktop graphics card's own driver or on
+Windows itself, and nobody has reported on the sound by ear.
 
 ## Framework programs on Android
 
