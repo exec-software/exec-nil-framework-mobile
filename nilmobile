@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Build and run one Ny or Matrix project on the desktop and on Android.
+
+  nilmobile doctor
+  nilmobile build PROJECT --target desktop|android [--abi ABI ...] [--release]
+  nilmobile run   PROJECT --target desktop|android [--device SERIAL]
+
+PROJECT is a directory holding nil.project.nildata and, for Android,
+nil.mobile.nildata. Output goes to the project's build directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+HOST = ROOT / "platform" / "android"
+TRIPLES = {"arm64-v8a": "aarch64-linux-android", "x86_64": "x86_64-linux-android"}
+IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+")
+
+
+class Failure(Exception):
+    pass
+
+
+def run(*command, capture=False, env=None) -> str:
+    command = [str(part) for part in command]
+    result = subprocess.run(command, text=True, env=env,
+                            stdout=subprocess.PIPE if capture else None,
+                            stderr=subprocess.STDOUT if capture else None)
+    if result.returncode != 0:
+        detail = f"\n{result.stdout.strip()}" if capture and result.stdout else ""
+        raise Failure(f"{Path(command[0]).name} exited with {result.returncode}{detail}")
+    return result.stdout or ""
+
+
+def version_key(path: Path):
+    return [int(part) for part in re.findall(r"\d+", path.name)]
+
+
+def newest(directory: Path, pattern: str, what: str) -> Path:
+    found = [path for path in directory.glob(pattern) if re.fullmatch(r"(android-)?[\d.]+", path.name)]
+    if not found:
+        raise Failure(f"no {what} in {directory}; install one with sdkmanager")
+    return max(found, key=version_key)
+
+
+class Toolchain:
+    """The NIL SDK, plus whatever current Android tools are installed."""
+
+    def __init__(self) -> None:
+        self.nil = Path(os.environ.get("NIL_SDK", ROOT / "sdk")).resolve()
+        if not (self.nil / "nilcompiler").is_file():
+            raise Failure(f"no NIL SDK at {self.nil}; run scripts/update-sdk.sh")
+
+    def android(self) -> None:
+        home = Path(os.environ.get("ANDROID_HOME", Path.home() / "Android" / "Sdk"))
+        self.adb = home / "platform-tools" / "adb"
+        self.build_tools = newest(home / "build-tools", "*", "build-tools")
+        self.platform = newest(home / "platforms", "android-*", "platform")
+        self.ndk = newest(home / "ndk", "*", "NDK")
+        self.llvm = next((self.ndk / "toolchains/llvm/prebuilt").glob("*")) / "bin"
+        runtime = self.nil / "mobile" / "android"
+        if not runtime.is_dir():
+            raise Failure("this SDK has no Android runtime; run scripts/update-sdk.sh")
+        self.runtime = runtime
+        self.min_api = int((runtime / "min-api.txt").read_text())
+
+    def read(self, path: Path) -> dict:
+        if not path.is_file():
+            raise Failure(f"missing {path}")
+        return json.loads(run(self.nil / "nilcompiler", "--to-json", path, capture=True))
+
+
+class Project:
+    def __init__(self, directory: Path, tools: Toolchain) -> None:
+        self.root = directory.resolve()
+        self.tools = tools
+        self.config = tools.read(self.root / "nil.project.nildata")
+        self.name = self.config["name"]
+        self.build = self.root / self.config.get("outputDirectory", "build")
+
+    def check(self) -> None:
+        run(self.tools.nil / "nilbuild", "check", "--project", self.root / "nil.project.nildata",
+            "--sdk", self.tools.nil)
+
+    def compile(self, *options, output: Path) -> None:
+        standard = self.tools.nil / "nilstd"
+        includes = [standard / "src" if (standard / "src").is_dir() else standard]
+        includes += [self.root / path for path in self.config.get("includePaths", [])]
+        output.parent.mkdir(parents=True, exist_ok=True)
+        run(self.tools.nil / "nilcompiler", *options,
+            *[part for path in includes for part in ("-I", path)],
+            self.root / self.config["entry"], "-o", output)
+
+
+def build_desktop(project: Project) -> Path:
+    output = project.build / "desktop" / project.name
+    project.compile("--native", output=output)
+    return output
+
+
+def debug_keystore() -> Path:
+    """A per-user debug identity, so a rebuild upgrades the installed app."""
+    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "nil-mobile"
+    store = data / "debug.keystore"
+    if not store.is_file():
+        data.mkdir(parents=True, exist_ok=True, mode=0o700)
+        run("keytool", "-genkeypair", "-keystore", store, "-storepass", "android",
+            "-keypass", "android", "-alias", "debug", "-keyalg", "RSA", "-keysize", "2048",
+            "-validity", "10000", "-dname", "CN=NIL Mobile Debug", capture=True)
+    return store
+
+
+def android_manifest(project: Project, tools: Toolchain, debuggable: bool) -> str:
+    from xml.sax.saxutils import quoteattr
+    mobile = tools.read(project.root / "nil.mobile.nildata")
+    if mobile.get("schema") != "nil.mobile.v1":
+        raise Failure("nil.mobile.nildata must use schema nil.mobile.v1")
+    if not IDENTIFIER.fullmatch(str(mobile.get("identifier"))):
+        raise Failure("identifier must look like com.example.app")
+    target = version_key(tools.platform)[0]
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package={quoteattr(mobile["identifier"])}
+    android:versionCode="{int(mobile["versionCode"])}"
+    android:versionName={quoteattr(str(mobile["versionName"]))}>
+  <uses-sdk android:minSdkVersion="{tools.min_api}" android:targetSdkVersion="{target}"/>
+  <application android:label={quoteattr(mobile["label"])} android:allowBackup="false"
+      android:debuggable="{str(debuggable).lower()}" android:extractNativeLibs="false"
+      android:theme="@android:style/Theme.DeviceDefault.DayNight">
+    <activity android:name="software.exec.nilmobile.HostActivity" android:exported="true"
+        android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
+"""
+
+
+def build_library(tools: Toolchain, nil: Path, work: Path, abi: str) -> Path:
+    triple = f"{TRIPLES[abi]}{tools.min_api}"
+    directory = work / abi
+    directory.mkdir(parents=True, exist_ok=True)
+    program, library = directory / "program.o", directory / "libnilapp.so"
+    run(tools.nil / "nilassembler", "--target", triple, "-o", program, nil, capture=True)
+    run(tools.llvm / "llvm-objcopy", "--redefine-sym", "main=nil_mobile_main", program)
+    # Only JNI entry points are exported. 16 KiB pages are required by current
+    # Android devices and harmless on older ones.
+    run(tools.llvm / "clang++", f"--target={triple}", "-std=c++17", "-O2", "-fPIC", "-shared",
+        "-fvisibility=hidden", "-Wall", "-Wextra", "-static-libstdc++",
+        HOST / "native" / "host.cpp", program, tools.runtime / abi / "libnil.a",
+        "-Wl,--exclude-libs,ALL", "-Wl,--no-undefined", "-Wl,--gc-sections",
+        "-Wl,-z,max-page-size=16384", "-llog", "-ldl", "-s", "-o", library)
+    return library
+
+
+def build_dex(tools: Toolchain, work: Path) -> Path:
+    classes, dex = work / "classes", work / "dex"
+    for directory in (classes, dex):
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir(parents=True)
+    android_jar = tools.platform / "android.jar"
+    run("javac", "--release", "17", "-Xlint:-options", "-classpath", android_jar, "-d", classes,
+        *sorted((HOST / "java").rglob("*.java")))
+    run(tools.build_tools / "d8", "--release", "--min-api", tools.min_api, "--lib", android_jar,
+        "--output", dex, *sorted(classes.rglob("*.class")))
+    return dex / "classes.dex"
+
+
+def build_android(project: Project, abis: list[str], release: bool) -> Path:
+    tools = project.tools
+    tools.android()
+    work = project.build / "android"
+    work.mkdir(parents=True, exist_ok=True)
+    manifest = work / "AndroidManifest.xml"
+    manifest.write_text(android_manifest(project, tools, not release), encoding="utf-8")
+    nil = work / f"{project.name}.nil"
+    project.compile("--no-bundle", output=nil)
+
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        dex = pool.submit(build_dex, tools, work)
+        libraries = {abi: pool.submit(build_library, tools, nil, work, abi) for abi in abis}
+        unaligned = work / "unaligned.apk"
+        run(tools.build_tools / "aapt2", "link", "--manifest", manifest,
+            "-I", tools.platform / "android.jar", "-o", unaligned)
+        with zipfile.ZipFile(unaligned, "a") as package:
+            package.write(dex.result(), "classes.dex", zipfile.ZIP_DEFLATED)
+            for abi, library in libraries.items():
+                # Stored, not deflated: Android maps it straight from the APK.
+                package.write(library.result(), f"lib/{abi}/libnilapp.so", zipfile.ZIP_STORED)
+
+    suffix = "release-unsigned" if release else "debug"
+    output = work / f"{project.name}-{suffix}.apk"
+    aligned = work / "aligned.apk"
+    run(tools.build_tools / "zipalign", "-f", "-P", "16", "4", unaligned, aligned)
+    if not release:
+        # A debug key guards nothing, so its password is not a secret.
+        run(tools.build_tools / "apksigner", "sign", "--ks", debug_keystore(),
+            "--ks-pass", "pass:android", "--out", aligned.with_suffix(".signed"), aligned)
+        aligned.with_suffix(".signed").replace(aligned)
+    aligned.replace(output)
+    unaligned.unlink()
+    return output
+
+
+def pick_device(tools: Toolchain, wanted: str | None) -> str:
+    lines = run(tools.adb, "devices", capture=True).splitlines()
+    states = dict(line.split("\t", 1) for line in lines if "\t" in line)
+    ready = [serial for serial, state in states.items() if state == "device"]
+    if wanted:
+        if wanted not in ready:
+            raise Failure(f"device {wanted} is not ready ({states.get(wanted, 'not connected')})")
+        return wanted
+    if len(ready) == 1:
+        return ready[0]
+    if ready:
+        raise Failure(f"several devices are connected; choose one with --device: {', '.join(ready)}")
+    if "unauthorized" in states.values():
+        raise Failure("accept the USB debugging prompt on the phone, then try again")
+    raise Failure("no device is connected; enable USB debugging on the phone and plug it in")
+
+
+def run_android(project: Project, package: Path, device: str) -> None:
+    identifier = project.tools.read(project.root / "nil.mobile.nildata")["identifier"]
+    adb = (project.tools.adb, "-s", device)
+    run(*adb, "install", "-r", package, capture=True)
+    run(*adb, "shell", "am", "force-stop", identifier, capture=True)
+    run(*adb, "shell", "am", "start", "-W", "-n",
+        f"{identifier}/software.exec.nilmobile.HostActivity", capture=True)
+    print(f"{project.name} is running on {device}; its output is also in: adb logcat -s nil")
+
+
+def doctor() -> None:
+    tools = Toolchain()
+    print(f"NIL SDK        {run(tools.nil / 'nilcompiler', '--version', capture=True).strip()}")
+    tools.android()
+    print(f"Build-tools    {tools.build_tools.name}\nPlatform       {tools.platform.name}")
+    print(f"NDK            {tools.ndk.name}\nMinimum API    {tools.min_api}")
+    print(f"Runtimes       {', '.join(sorted(p.name for p in tools.runtime.iterdir() if p.is_dir()))}")
+    for tool in ("javac", "keytool"):
+        if not shutil.which(tool):
+            raise Failure(f"{tool} is missing; install a JDK, version 17 or later")
+    try:
+        print(f"Device         {pick_device(tools, None)}")
+    except Failure as reason:
+        print(f"Device         {reason}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="nilmobile", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("doctor")
+    for name in ("build", "run"):
+        command = commands.add_parser(name)
+        command.add_argument("project", type=Path)
+        command.add_argument("--target", choices=("desktop", "android"), required=True)
+        command.add_argument("--abi", action="append", choices=sorted(TRIPLES))
+        if name == "build":
+            command.add_argument("--release", action="store_true",
+                                 help="leave the APK unsigned and not debuggable")
+        else:
+            command.add_argument("--device")
+    args = parser.parse_args()
+    try:
+        if args.command == "doctor":
+            doctor()
+            return 0
+        project = Project(args.project, Toolchain())
+        project.check()
+        if args.target == "desktop":
+            output = build_desktop(project)
+            if args.command == "run":
+                sys.stdout.flush()
+                return subprocess.run([output]).returncode
+        else:
+            if args.command == "run":
+                project.tools.android()
+                device = pick_device(project.tools, args.device)
+            output = build_android(project, list(dict.fromkeys(args.abi or TRIPLES)),
+                                   getattr(args, "release", False))
+            if args.command == "run":
+                run_android(project, output, device)
+                return 0
+        print(output)
+        return 0
+    except Failure as failure:
+        print(f"nilmobile: {failure}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,24 @@
+# Contributing to nil-mobile
+
+Keep public behavior in Ny or Matrix where possible; native code implements
+the platform boundary. Shared language, compiler and standard-library changes
+belong in the NIL Framework.
+
+Run the checks before submitting:
+
+```sh
+python3 -B tests/test_nilmobile.py
+python3 -B tests/test_audit_paths.py
+python3 -B scripts/audit-paths.py --root .
+```
+
+`tests/test_device.py --device SERIAL` builds, installs and runs the examples
+on a device or emulator and compares their output with the desktop build. Say
+which device, Android version and ABI you used. An emulator pass, or an ARM
+build translated on an x86 emulator, is not evidence about a physical phone.
+
+Do not commit credentials, signing keys, personal paths, SDKs or generated
+binaries. The audit requires every tracked file to be readable text.
+
+Report vulnerabilities through [SECURITY.md](SECURITY.md). Contributions use
+the [MIT License](LICENSE).

@@ -1,0 +1,11 @@
+book hello.matrix
+
+squared-length receives x as number, y as number returns number begin paragraph
+    give x times x plus y times y
+end paragraph
+
+main returns override integer begin paragraph
+    say "Hello from Matrix"
+    say formatted "3² + 4² = {squared-length with x being 3, y being 4}"
+    give 0
+end paragraph

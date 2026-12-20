@@ -1,0 +1,63 @@
+# nil-mobile
+
+Write an application in [Ny or Matrix](https://github.com/exec-software/exec-nil-framework)
+once and run it on the desktop and on Android. iOS is planned as experimental.
+
+[Architecture](docs/architecture.md) · [Platform support](docs/platform-support.md) ·
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+[![Support us on Ko-fi](https://img.shields.io/badge/Support_us-Ko--fi-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/execsoftware)
+
+## Status
+
+Pre-alpha. One project builds to a native Linux executable and to an Android
+APK holding native code for `arm64-v8a` and `x86_64`. On Android the program's
+printed output appears in a console view. **There is no graphical interface,
+touch input, graphics or audio API on Android yet.** See
+[platform support](docs/platform-support.md) for what has been run and where.
+
+## Build and run
+
+You need the [framework's build dependencies](https://github.com/exec-software/exec-nil-framework/blob/v1.0.0/docs/getting-started/index.md),
+an LLVM that includes the AArch64 backend, JDK 17 or later, and an Android SDK
+with a platform, build-tools and an NDK. `ANDROID_HOME` defaults to
+`~/Android/Sdk`.
+
+```sh
+scripts/update-sdk.sh     # build the pinned NIL release into sdk/
+./nilmobile doctor        # show the tools and device that will be used
+./nilmobile run examples/hello-matrix --target desktop
+./nilmobile run examples/hello-matrix --target android
+```
+
+The Android command needs a phone with USB debugging enabled, or an emulator.
+`build` instead of `run` stops after writing the executable or APK.
+`examples/hello-ny` is the same program in Ny.
+
+## A project
+
+A project is an ordinary `nilbuild` project plus one file for mobile packaging:
+
+```text
+nil.project.nildata   name, entry point, import paths, analyzer policy
+nil.mobile.nildata    application identifier, label and version
+src/                  Ny and Matrix sources
+```
+
+## Keeping the SDKs current
+
+`scripts/update-sdk.sh --latest` moves the pin in `framework-revision.txt` to
+the newest stable NIL release and builds it. `--ref master` tries unreleased
+framework work without moving the pin. NIL releases are source releases, so
+the script builds the SDK locally, together with an Android runtime per ABI.
+
+Android tools are not pinned: `nilmobile` uses the newest platform,
+build-tools and NDK installed. Update them with `sdkmanager --update`.
+
+`patches/framework/` holds changes the framework does not have yet. The script
+applies them to its private clone and skips any that a release already contains.
+
+## License
+
+Original project materials use the [MIT License](LICENSE). The Android SDK,
+NDK and LLVM retain their own licenses.

@@ -1,0 +1,11 @@
+/sdk/
+/sdk.*/
+/.deps/
+build/
+*.nil
+*.o
+*.so
+*.apk
+*.keystore
+__pycache__/
+*.pyc
