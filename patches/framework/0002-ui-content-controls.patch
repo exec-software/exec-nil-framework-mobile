@@ -236,10 +236,10 @@ index e5c6555..493810d 100644
  ## Structs and generic enums
 diff --git a/docs/standard-library/game.md b/docs/standard-library/game.md
 new file mode 100644
-index 0000000..7bccc87
+index 0000000..8f7469b
 --- /dev/null
 +++ b/docs/standard-library/game.md
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,134 @@
 +# Games
 +
 +`read nil.std.game` gives Matrix and Ny programs a window to draw in, the
@@ -289,11 +289,10 @@ index 0000000..7bccc87
 +beside it where the window has another shape. Input arrives in the same units.
 +Text and shapes are drawn at the window's full resolution.
 +
-+On a computer the window opens as large as the canvas, enlarged by the
++The window opens as large as the canvas, enlarged by the
 +desktop's scaling (such as 150%) and drawn at the screen's full resolution, or
 +as large as fits. It can be resized. F11 fills the screen and returns, as does
-+Alt+Enter on Windows; these keys are not reported to the game. On a phone the
-+game fills the screen, turned to suit the canvas's shape.
++Alt+Enter on Windows; these keys are not reported to the game.
 +
 +Positions start at the top left and y grows downward. Angles are radians,
 +clockwise. Positions, sizes and angles are doubles. A color is `rgb`, `rgba`, or
