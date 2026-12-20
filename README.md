@@ -82,3 +82,7 @@ applies them to its private clone and skips any that a release already contains.
 
 Original project materials use the [MIT License](LICENSE). The Android SDK,
 NDK and LLVM retain their own licenses.
+
+Every package `nilmobile` builds carries `THIRD-PARTY-NOTICES.txt`, with the
+licenses of what is built into the program: the NIL Framework runtime, and for
+games stb and the Noto Sans font.

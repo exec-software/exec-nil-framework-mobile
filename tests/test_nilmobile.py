@@ -7,6 +7,7 @@ import pathlib
 import shutil
 import struct
 import subprocess
+import tarfile
 import tempfile
 import types
 import unittest
@@ -140,8 +141,12 @@ class LinuxPackage(unittest.TestCase):
             package.mkdir()
             (package / "app").write_text("#!/bin/sh\n")
             mobile = {"label": label, "identifier": "com.example.app"}
-            project = types.SimpleNamespace(root=root, name="app", tools=types.SimpleNamespace(read=lambda path: mobile))
-            nilmobile.package_linux(project, package, root / "app.tar.gz")
+            (root / "LICENSE").write_text("framework license")
+            (root / "app.nil").write_bytes(b"ui.v1.window")
+            project = types.SimpleNamespace(root=root, name="app", tools=types.SimpleNamespace(read=lambda path: mobile, nil=root))
+            nilmobile.package_linux(project, root / "app.nil", package, root / "app.tar.gz")
+            with tarfile.open(root / "app.tar.gz") as archive:
+                self.assertIn("app/THIRD-PARTY-NOTICES.txt", archive.getnames())
             environment = {"PATH": os.environ["PATH"], "HOME": str(home)}
             subprocess.run([package / "install.sh"], check=True, env=environment, cwd=root, capture_output=True)
             data = home / ".local/share"
@@ -153,6 +158,37 @@ class LinuxPackage(unittest.TestCase):
                 subprocess.run(["desktop-file-validate", data / "applications/app.desktop"], check=True)
             subprocess.run([data / "nil-apps/com.example.app/install.sh", "--remove"], check=True, env=environment, capture_output=True)
             self.assertFalse([path for path in data.rglob("*") if path.is_file() and path.name != "mimeinfo.cache"])
+
+
+class Notices(unittest.TestCase):
+    def write(self, program):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "notices").mkdir()
+            for name, text in (("LICENSE", "framework license"), ("notices/stb.txt", "stb license"),
+                               ("notices/noto-sans.txt", "font license")):
+                (root / name).write_text(text)
+            (root / "program.nil").write_bytes(program)
+            project = types.SimpleNamespace(name="sample", tools=types.SimpleNamespace(nil=root))
+            return nilmobile.write_notices(project, root / "program.nil", root).read_text()
+
+    def test_every_program_carries_the_framework_license(self):
+        text = self.write(b"ui.v1.window.open")
+        self.assertIn("framework license", text)
+        self.assertNotIn("font license", text)
+
+    def test_games_also_carry_the_font_and_decoders(self):
+        text = self.write(b"game.v1.open")
+        for part in ("framework license", "stb license", "font license"):
+            self.assertIn(part, text)
+
+    def test_a_missing_text_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "program.nil").write_bytes(b"game.v1.open")
+            project = types.SimpleNamespace(name="sample", tools=types.SimpleNamespace(nil=root))
+            with self.assertRaises(nilmobile.Failure):
+                nilmobile.write_notices(project, root / "program.nil", root)
 
 
 class Devices(unittest.TestCase):

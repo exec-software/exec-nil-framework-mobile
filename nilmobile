@@ -240,7 +240,7 @@ def android_icon(project: Project, tools: Toolchain, work: Path) -> Path | None:
     return output
 
 
-def package_linux(project: Project, package: Path, archive: Path) -> None:
+def package_linux(project: Project, nil: Path, package: Path, archive: Path) -> None:
     """Adds what a desktop needs to list the program, and writes the archive to hand out."""
     mobile, icon = mobile_config(project), project_icon(project)
     label = str(mobile.get("label", project.name))
@@ -260,8 +260,9 @@ def package_linux(project: Project, package: Path, archive: Path) -> None:
     install = package / "install.sh"
     install.write_text(script, encoding="utf-8")
     install.chmod(0o755)
+    write_notices(project, nil, package)
     with tarfile.open(archive, "w:gz") as output:
-        for path in (project.name, "install.sh", *([picture.name] if icon else []), *(["assets"] if (package / "assets").is_dir() else [])):
+        for path in (project.name, "install.sh", "THIRD-PARTY-NOTICES.txt", *([picture.name] if icon else []), *(["assets"] if (package / "assets").is_dir() else [])):
             output.add(package / path, f"{project.name}/{path}",
                        filter=lambda entry: entry.replace(
                            uid=0, gid=0, uname="", gname="", mode=0o755 if entry.mode & 0o100 else 0o644, deep=False))
@@ -280,6 +281,22 @@ def opens_window(nil: Path) -> bool:
     """Whether the program has windows, of controls or of a game."""
     content = nil.read_bytes()
     return b"ui.v1.window" in content or b"game.v1.open" in content
+
+
+def write_notices(project: Project, nil: Path, folder: Path) -> Path:
+    """The license texts of what is built into the program, to travel with it."""
+    sdk = project.tools.nil
+    parts = [("NIL Framework, whose runtime is part of this program", sdk / "LICENSE")]
+    if b"game.v1." in nil.read_bytes():
+        parts += [("stb_image, stb_truetype and stb_vorbis, used to read pictures, fonts and sounds", sdk / "notices/stb.txt"),
+                  ("Noto Sans, the built-in font", sdk / "notices/noto-sans.txt")]
+    missing = [str(path) for _, path in parts if not path.is_file()]
+    if missing:
+        raise Failure("the SDK lacks license texts; run scripts/update-sdk.sh: " + ", ".join(missing))
+    text = "\n\n".join(f"{title}\n{'=' * len(title)}\n\n{path.read_text(encoding='utf-8').strip()}" for title, path in parts)
+    output = folder / "THIRD-PARTY-NOTICES.txt"
+    output.write_text(f"{project.name} includes the following software.\n\n{text}\n", encoding="utf-8")
+    return output
 
 
 def data_options(project: Project, nil: Path) -> tuple:
@@ -316,7 +333,7 @@ def build_desktop(project: Project, options: tuple = ()) -> Path:
     run("c++", "-std=c++17", "-O2", *data_options(project, nil), "-c", ROOT / "platform/desktop/launch.cpp", "-o", launch)
     run(tools.nil / "nillinker", "--runtime", tools.nil, "-o", output, program, launch, capture=True)
     if opens_window(nil):
-        package_linux(project, package, work / f"{project.name}-linux-{platform.machine()}.tar.gz")
+        package_linux(project, nil, package, work / f"{project.name}-linux-{platform.machine()}.tar.gz")
     return output
 
 
@@ -370,7 +387,7 @@ def build_windows(project: Project, options: tuple = ()) -> Path:
         *windowed, *data_options(project, nil), ROOT / "platform/desktop/launch.cpp", program, resources, tools.windows_runtime,
         "-Wl,--wrap=exit", "-Wl,--gc-sections", "-Wl,--dynamicbase", "-Wl,--high-entropy-va", "-Wl,--nxcompat",
         "-lws2_32", "-lcomctl32", "-luser32", "-lgdi32", "-o", output)
-    files = [output]
+    files = [output, write_notices(project, nil, package)]
     (package / "sqlite3.dll").unlink(missing_ok=True)
     if uses_database(nil):
         files.append(Path(shutil.copy(tools.windows_runtime.with_name("sqlite3.dll"), package)))
@@ -475,6 +492,7 @@ def build_android(project: Project, abis: list[str], release: bool, options: tup
             "-I", tools.platform / "android.jar", "-o", unaligned, *([icon] if icon else []))
         with zipfile.ZipFile(unaligned, "a") as package:
             package.write(dex.result(), "classes.dex", zipfile.ZIP_DEFLATED)
+            package.write(write_notices(project, nil, work), "THIRD-PARTY-NOTICES.txt", zipfile.ZIP_DEFLATED)
             for abi, library in libraries.items():
                 # Stored, not deflated: Android maps it straight from the APK.
                 package.write(library.result(), f"lib/{abi}/libnilapp.so", zipfile.ZIP_STORED)

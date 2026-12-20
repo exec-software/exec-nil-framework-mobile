@@ -78,8 +78,6 @@ full test suite.
 - Games have no gamepads, 3D, custom shaders or streamed music, and cannot show
   controls or an on-screen keyboard. Canvases are scaled to fit, with black
   margins; they cannot extend into them.
-- Packages do not yet include the license texts of the components built into
-  games: stb and Noto Sans.
 - Interface controls are those of `nil.std.ui`: labels, buttons, single-line
   and password entries, text areas, checkboxes, radio buttons, drop-downs,
   lists, sliders, progress bars, separators, images, rows, columns, grids and

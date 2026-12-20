@@ -165,6 +165,12 @@ if [ "$windows" = 1 ]; then
   install -D -m 644 "$build/windows/lib/libnil.a" "$staging/mobile/windows/x86_64/libnil.a"
   install -m 644 "$build/windows/sqlite3.dll" "$staging/mobile/windows/x86_64/sqlite3.dll"
 fi
+# License texts of what the runtime builds into programs, for their packages.
+for notice in stb/LICENSE:stb.txt noto/OFL.txt:noto-sans.txt; do
+  if [ -f "$source_dir/nilcompiler/third_party/${notice%%:*}" ]; then
+    install -D -m 644 "$source_dir/nilcompiler/third_party/${notice%%:*}" "$staging/notices/${notice##*:}"
+  fi
+done
 "$staging/nilcompiler" --version
 if [ -d "$root/sdk" ]; then mv "$root/sdk" "$root/sdk.old.$$"; fi
 mv "$staging" "$root/sdk"; trap - EXIT
