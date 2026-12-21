@@ -30,7 +30,9 @@ With [local package checkouts](docs/packages.md#local-development), run
 Omit the launcher to fetch from GitHub. This test needs Xvfb, xdotool
 and software OpenGL. The two optional flags add Wine and Android
 build tools respectively. On private displays it checks loose NIL, the
-bundled interpreter and native programs. Cases cover click and keyboard
+bundled interpreter and native programs. The bundled check copies only
+the executable into a fresh directory and runs it without the SDK, package
+cache settings or any other programs on its search path. Cases cover click and keyboard
 input, dragging out of a row, losing focus, resizing during capture,
 switching between one and two columns, and restarting with saved selections.
 It also inspects the unsigned APK without a device.

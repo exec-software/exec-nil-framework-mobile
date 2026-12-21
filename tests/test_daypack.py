@@ -17,10 +17,13 @@ from test_ui import ROOT, nilmobile
 def exercise(command, work, env):
     """Two launches check that a fresh process sees the previous selections."""
     saved = work / "daypack.txt"
+    xdotool = shutil.which("xdotool")
+    if not xdotool:
+        raise RuntimeError("Daypack input tests require xdotool")
 
     def x(*args):
         timeout = 45 if args[0] == "search" else 10
-        return subprocess.check_output(["xdotool", *args], env=env, timeout=timeout, text=True).strip()
+        return subprocess.check_output([xdotool, *args], env=env, timeout=timeout, text=True).strip()
 
     def expect(state):
         end = time.monotonic() + 5
@@ -150,8 +153,14 @@ def check(root, windows, android):
             env["DISPLAY"] = f":{int(pipe.readline())}"
         exercise([sdk / "nilinterpreter", "--no-ai", build_dir / "desktop/daypack.nil"], root, env)
         print("ok   Daypack interpreter keyboard, capture, resize and restart")
-        exercise([bundled], root, env)
-        print("ok   Daypack bundled keyboard, capture, resize and restart")
+        # Copy only the executable. Neither the application nor a child can
+        # discover NIL tools on PATH or use the build's SDK and cache settings.
+        clean = root / "Standalone app"
+        clean.mkdir()
+        isolated = {key: env[key] for key in ("DISPLAY", "LIBGL_ALWAYS_SOFTWARE", "ALSA_CONFIG_PATH")}
+        isolated.update(HOME=str(clean), PATH=str(clean))
+        exercise([shutil.copy2(bundled, clean)], clean, isolated)
+        print("ok   Daypack bundled keyboard, capture, resize and restart without an SDK on PATH")
         exercise([program], root, env)
         print("ok   Daypack Linux keyboard, capture, resize and restart")
         if windows:
