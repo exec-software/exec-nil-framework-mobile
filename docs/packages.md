@@ -10,7 +10,7 @@ state, screen composition and platform packaging in the consumer.
 | Package | Source | What it provides |
 | --- | --- | --- |
 | `nillayout` | [exec-nil-framework-layout](https://github.com/exec-software/exec-nil-framework-layout) | Rectangles, insets, rows, columns and hit testing without a window |
-| `nildisplacer` | [exec-nil-framework-displacer](https://github.com/exec-software/exec-nil-framework-displacer) | A Clay theme and a checkbox drawn on the NIL canvas. Depends on `nillayout`. |
+| `nildisplacer` | [exec-nil-framework-displacer](https://github.com/exec-software/exec-nil-framework-displacer) | Clay theme, checkboxes, buttons, single-line fields, scrolling and focus traversal. Depends on `nillayout`. |
 | `nilwebview` | [exec-nil-framework-webview](https://github.com/exec-software/exec-nil-framework-webview/pull/2) | Matrix browser API, currently in review. Requires a separate native provider. |
 
 ## GitHub as the source host
@@ -48,7 +48,7 @@ package must use a URL, such as an absolute `file://` URL, for local Git.
 Keep machine-specific paths out of shared manifests.
 
 For existing GitHub pins, put the relevant checkouts beside the mobile
-repository. Daypack needs both `exec-nil-framework-displacer` and
+repository. Daypack and Field Notes each need `exec-nil-framework-displacer` and
 `exec-nil-framework-layout`. From the mobile root, run
 
 ```sh
@@ -112,6 +112,52 @@ Daypack owns the responsive layout, pointer capture and saved selections.
 It sends a completed tap or Space press to the Displacer checkbox. The
 control uses the same layout bounds for hit testing and drawing. WebView
 is optional and absent from this dependency graph.
+
+## Run Field Notes
+
+[Field Notes](../examples/fieldnotes/src/main.matrix) is a single-screen
+notebook written in Matrix. Its [lock](../examples/fieldnotes/nil.lock.nildata)
+selects the [Displacer input changes](https://github.com/exec-software/exec-nil-framework-displacer/pull/3)
+and `nillayout`. Daypack keeps its earlier lock. Rebuild the pinned SDK with
+`scripts/update-sdk.sh` to get the matching canvas input events.
+
+```sh
+./nilmobile run examples/fieldnotes --target desktop --locked
+./nilmobile run examples/fieldnotes --target windows --locked
+./nilmobile run examples/fieldnotes --target android --locked --device SERIAL
+```
+
+Replace `SERIAL` with an entry from `adb devices`. Prefix any command above
+with `scripts/local-packages.py` to use [sibling checkouts](#local-development).
+
+- Tap the field or press Tab to start. Save with Enter, the Save button or
+  Done on the Android keyboard. The newest note appears first.
+- Select a row to edit it. Save updates that note in place. Cancel or
+  Escape restores the draft you had before opening the row.
+- Drag the list or use the wheel, Page Up or Page Down. Tab and Shift+Tab
+  cycle through enabled controls. The [viewport](https://github.com/exec-software/exec-nil-framework-displacer/blob/e63a0bd194a03c45b3792e13cebcf2ada22aa3d9/docs/viewport.md)
+  scrolls to reveal a newly focused row.
+- The [field](https://github.com/exec-software/exec-nil-framework-displacer/blob/e63a0bd194a03c45b3792e13cebcf2ada22aa3d9/docs/field.md)
+  holds one line of up to 1,024 UTF-8 bytes. Left, Right, Backspace and
+  Delete work one Unicode scalar at a time. A letter and a separate combining
+  mark take two steps. Home and End move to the limits of the line.
+
+Field Notes writes numbered plain text files starting at `note-1.txt` in
+`NIL_DATA_DIRECTORY`. It saves the new-note draft to `draft.txt` as you type.
+Edits to existing rows stay in memory until you save. If the process stops
+during an edit, reopening restores the last saved version and the separate
+new-note draft. A Linux bundle run without the launcher stores files in
+`software.exec.nilmobile.fieldnotes` under `XDG_DATA_HOME`, or under
+`~/.local/share` when available, with the home directory as a fallback.
+
+Saves publish a complete file atomically. They refuse to overwrite a newly
+occupied note number. Field Notes also checks for external changes before
+replacing a note or draft. Keep one editor open per notebook because an
+external write can still land between that check and the replacement.
+If a draft contains multiple lines or exceeds the byte limit, autosave
+switches off and leaves the original file intact. Repair the draft and
+reopen the notebook to enable autosave again. Keep numbered notes in
+sequence since loading stops at the first missing number.
 
 ## Add a library
 

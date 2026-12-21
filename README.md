@@ -80,23 +80,31 @@ It uses `open-canvas` for density-aware layout and `wait-frame` to sleep
 between interactions. Press and release on the same row to check it, or
 use Tab and Space. The same Matrix code handles every target.
 
+[Field Notes](docs/packages.md#run-field-notes) uses a newer Displacer lock.
+Type a note, press Enter or tap Save, then select a row to edit it. Scroll
+by dragging or using the mouse wheel. Tab and Shift+Tab move focus and
+bring the selected row into view. On Android, tapping the field opens the
+system keyboard. Unsent new notes survive a restart.
+
 ```sh
 ./nilmobile run examples/daypack --target desktop --locked
 ./nilmobile run examples/daypack --target android --locked --device SERIAL
+./nilmobile run examples/fieldnotes --target desktop --locked
+./nilmobile run examples/fieldnotes --target android --locked --device SERIAL
 ```
 
 Replace `SERIAL` with the test phone or emulator from `adb devices`.
 The [Android checks](CONTRIBUTING.md#android-package-and-touch-checks)
-exercise the locked dependencies, touch input and list recovery after restart.
+exercise the locked dependencies, touch input, keyboard and saved data.
 
 GitHub hosts the source packages directly. To use sibling checkouts with
 the same lock and no Git network access, see [local development](docs/packages.md#local-development).
 The [package guide](docs/packages.md) also covers the manifest format,
 dependency graph and Linux WebView setup.
 
-The pinned SDK includes source packages and the responsive canvas API.
-Run `scripts/update-sdk.sh` if you built an earlier SDK. Git must be on
-your `PATH`.
+Field Notes needs the pinned SDK's ordered canvas input API. Run
+`scripts/update-sdk.sh` if you built an earlier SDK. Git must be on your
+`PATH`.
 
 Add a `dependencies` array inside the project object in `nil.project.nildata`.
 For example, a sibling Git repository named `greet` with a

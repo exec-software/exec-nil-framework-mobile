@@ -1,0 +1,443 @@
+book fieldnotes
+
+read everything from nildisplacer
+read everything from nillayout
+read everything from nil.std.core
+read nil.std.game
+read nil.std.io
+read nil.std.system
+read byte_at from nil.std.text
+
+needed of type T receives outcome as Result of T, text returns T begin paragraph
+    consider outcome
+        when Result.Ok holding found then give found
+        when Result.Error holding failure then evaluate panic with ("Field Notes: " plus failure)
+    end consider
+end paragraph
+
+setting receives name as text returns text begin paragraph
+    consider get-environment-variable with name
+        when Option.Some holding directory then give directory
+        when Option.None then give ""
+    end consider
+end paragraph
+
+!!! file.exists only recognizes regular files. Directory metadata can also
+!!! be read for an existing launcher directory with a different mode.
+can-inspect receives path as text returns boolean begin paragraph
+    consider is-private-directory with path
+        when Result.Ok holding private-mode then give yes
+        when Result.Error holding failure then give no
+    end consider
+end paragraph
+
+data-file receives name as text returns text begin paragraph
+    value directory is setting with "NIL_DATA_DIRECTORY"
+    when directory does not equal "" then give combine with directory, name end when
+    !!! Loose NIL and bare bundles don't have the mobile desktop launcher.
+    variable base as text is setting with "XDG_DATA_HOME"
+    when not (is-absolute with base) then
+        value home is setting with "HOME"
+        when not (is-absolute with home) then evaluate panic with "Set NIL_DATA_DIRECTORY to a notes folder" end when
+        set base to combine with home, ".local/share"
+        when not (can-inspect with base) then set base to home end when
+    end when
+    value folder is combine with base, "software.exec.nilmobile.fieldnotes"
+    when not (can-inspect with folder) then
+        evaluate needed of boolean with outcome being (create-private-directory with folder)
+    end when
+    give combine with folder, name
+end paragraph
+
+save-line receives path as text, content as text, overwrite as boolean returns Result of boolean, text begin paragraph
+    variable bytes as array of override byte is []
+    repeat for index from 0 to (the length of content)
+        append ((byte_at with content, index) becomes override byte) to bytes
+    end repeat
+    give write-bytes-atomic with path, bytes, overwrite
+end paragraph
+
+unchanged receives path as text, original as text returns boolean begin paragraph
+    consider read-text with path
+        when Result.Ok holding current then give current equals original
+        when Result.Error holding failure then give no
+    end consider
+end paragraph
+
+note-file receives serial as number returns text begin paragraph
+    give data-file with (formatted "note-{serial}.txt")
+end paragraph
+
+!!! Entries stay in creation order on disk. Row zero is the newest.
+Notebook begin record
+    field editor as TextField
+    field save as Button
+    field cancel as Button
+    field panel as Viewport
+    field entries as array of text
+    field editing as number
+    field draft as text
+    field protect-draft as boolean
+    field space-activated as boolean
+    field focused as number
+    field captured as number
+    field owner as number
+    field origin as override double
+    field last-y as override double
+    field dragging as boolean
+    field status as text
+    field quitting as boolean
+end record
+
+open-book returns Notebook begin paragraph
+    variable entries as array of text is []
+    variable serial as number is 1
+    repeat while exists with (note-file with serial)
+        value line is needed of text with outcome being (read-text with (note-file with serial))
+        append line to entries
+        set serial to serial plus 1
+    end repeat
+    variable draft as text is ""
+    value path is data-file with "draft.txt"
+    when exists with path then set draft to needed of text with outcome being (read-text with path) end when
+    value empty is make-box with 0.0, 0.0, 0.0, 0.0
+    variable editor is make-field with empty, draft, "Write a note"
+    value protect is editor.content does not equal draft
+    when protect then
+        set draft to ""
+        set editor to make-field with empty, draft, "Write a note"
+    end when
+    value save is make-button with empty, "Save"
+    set save.size to "lg"
+    value cancel is make-button with empty, "Cancel"
+    set cancel.variant to "ghost"
+    give build Notebook with editor being editor, save being save, cancel being cancel,
+        panel being (make-viewport with empty, 0.0), entries being entries, editing being 0, draft being draft,
+        focused being -1, captured being -1, owner being 0, origin being 0.0, last-y being 0.0, dragging being no,
+        protect-draft being protect, space-activated being no, status being "", quitting being no
+end paragraph
+
+row-box receives state as Notebook, row as number returns LayoutBox begin paragraph
+    give make-box with 0.0, (row becomes override double) times 64.0, state.panel.bounds.width minus 10.0, 58.0
+end paragraph
+
+arrange receives state as Notebook, width as override double, height as override double returns nothing begin paragraph
+    variable margin as override double is 24.0
+    when width is less than 400.0 then set margin to 14.0 end when
+    when width is greater than 800.0 then set margin to (width minus 752.0) over 2.0 end when
+    variable top as override double is 94.0
+    variable foot as override double is 60.0
+    when height is less than 400.0 then
+        set top to 56.0
+        set foot to 16.0
+    end when
+    value span is width minus 2.0 times margin
+    value bounds is make-box with margin, top plus 90.0, span, height minus top minus 90.0 minus foot
+    when bounds.width does not equal state.panel.bounds.width or bounds.height does not equal state.panel.bounds.height then
+        set state.captured to -1
+    end when
+    set state.editor.bounds to make-box with margin, top, span minus 100.0, 48.0
+    set state.save.bounds to make-box with width minus margin minus 88.0, top, 88.0, 48.0
+    set state.cancel.bounds to make-box with width minus margin minus 88.0, (top minus 44.0) over 2.0, 88.0, 44.0
+    evaluate resize-viewport with state.panel, bounds, ((the length of state.entries) becomes override double) times 64.0
+end paragraph
+
+!!! Focus 0 edits, 1 saves, 2 and above address rows. Cancel follows the last row.
+focus-on receives game as GameWindow, state as Notebook, target as number returns nothing begin paragraph
+    when state.editor.focused and target does not equal 0 then evaluate set-text-input with game, no end when
+    set state.focused to target
+    set state.editor.focused to target equals 0
+    when target equals 0 then evaluate set-text-input with game, yes end when
+    when target is at least 2 and target is less than (the length of state.entries) plus 2 then
+        evaluate reveal-box with state.panel, (row-box with state, target minus 2)
+    end when
+end paragraph
+
+finish-edit receives game as GameWindow, state as Notebook returns nothing begin paragraph
+    set state.editing to 0
+    set state.editor to make-field with state.editor.bounds, state.draft, "Write a note"
+    evaluate focus-on with game, state, 0
+end paragraph
+
+save-note receives game as GameWindow, state as Notebook returns nothing begin paragraph
+    value content is state.editor.content
+    when content equals "" then give nothing end when
+    variable serial as number is state.editing
+    when serial equals 0 then
+        set serial to (the length of state.entries) plus 1
+    otherwise when not (unchanged with (note-file with serial), (state.entries at (serial minus 1))) then
+        set state.status to "Note changed. Reopen to reload."
+        give nothing
+    end when
+    consider save-line with (note-file with serial), content, (state.editing does not equal 0)
+        when Result.Error holding failure then begin block
+            set state.status to "Could not save. Try again."
+            when state.editing equals 0 and (exists with (note-file with serial)) then
+                set state.status to "Notes changed. Reopen to reload."
+            end when
+        end block
+        when Result.Ok holding saved then begin block
+            variable entries as array of text is state.entries
+            when state.editing equals 0 then
+                append content to entries
+                set state.entries to entries
+                set state.draft to ""
+                evaluate resize-viewport with state.panel, state.panel.bounds, (serial becomes override double) times 64.0
+                set state.panel.offset to 0.0
+            otherwise
+                set entries at (serial minus 1) to content
+                set state.entries to entries
+            end when
+            set state.status to formatted "Saved #{serial}"
+            evaluate finish-edit with game, state
+        end block
+    end consider
+end paragraph
+
+activate receives game as GameWindow, state as Notebook, target as number returns nothing begin paragraph
+    value count is the length of state.entries
+    when target equals 0 or target equals 1 then
+        evaluate save-note with game, state
+    otherwise when target equals count plus 2 and state.editing is greater than 0 then
+        set state.status to ""
+        evaluate finish-edit with game, state
+    otherwise when target is at least 2 and target is less than count plus 2 then
+        when state.editing is greater than 0 then
+            set state.status to "Save or cancel your edit"
+            give nothing
+        end when
+        value serial is count minus (target minus 2)
+        value line is state.entries at (serial minus 1)
+        value editor is make-field with state.editor.bounds, line, ""
+        when editor.content does not equal line then
+            set state.status to "Open this note in a text editor"
+            give nothing
+        end when
+        set state.editing to serial
+        set state.editor to editor
+        set state.status to ""
+        evaluate focus-on with game, state, 0
+    end when
+end paragraph
+
+handle-key receives game as GameWindow, state as Notebook, name as text, backwards as boolean returns nothing begin paragraph
+    value count is the length of state.entries
+    when name equals "escape" then
+        when state.editing is greater than 0 then
+            set state.status to ""
+            evaluate finish-edit with game, state
+        otherwise
+            set state.quitting to yes
+        end when
+    otherwise when name equals "tab" then
+        variable stops as array of boolean is [yes, state.editor.content does not equal ""]
+        repeat for row from 0 to count
+            append yes to stops
+        end repeat
+        append (state.editing is greater than 0) to stops
+        evaluate focus-on with game, state, (next-focus with stops, state.focused, backwards)
+    otherwise when name equals "enter" or (name equals "space" and state.focused is greater than 0) then
+        evaluate activate with game, state, state.focused
+    otherwise when name equals "pageup" then
+        evaluate scroll-by with state.panel, 0.0 minus state.panel.bounds.height
+    otherwise when name equals "pagedown" then
+        evaluate scroll-by with state.panel, state.panel.bounds.height
+    otherwise when name equals "down" and count is greater than 0 then
+        variable target as number is state.focused plus 1
+        when target is less than 2 then set target to 2 end when
+        when target is greater than count plus 1 then set target to count plus 1 end when
+        evaluate focus-on with game, state, target
+    otherwise when name equals "up" and state.focused is at least 2 then
+        variable target as number is state.focused minus 1
+        when target equals 1 then set target to 0 end when
+        evaluate focus-on with game, state, target
+    otherwise when state.editor.focused then
+        when field-key with state.editor, name then set state.status to "" end when
+    end when
+end paragraph
+
+control-at receives state as Notebook, x as override double, y as override double returns number begin paragraph
+    when hit-test with state.editor.bounds, x, y then give 0 end when
+    when (state.editor.content does not equal "") and (hit-test with state.save.bounds, x, y) then give 1 end when
+    when state.editing is greater than 0 and (hit-test with state.cancel.bounds, x, y) then give (the length of state.entries) plus 2 end when
+    when hit-test with state.panel.bounds, x, y then
+        value row is ((y minus state.panel.bounds.y plus state.panel.offset) over 64.0) becomes number
+        when viewport-hit with state.panel, (row-box with state, row), x, y then give row plus 2 end when
+        give -2
+    end when
+    give -1
+end paragraph
+
+pointer-action receives game as GameWindow, state as Notebook, kind as number, owner as number, x as override double, y as override double returns nothing begin paragraph
+    when kind equals (pointer-cancel with nothing) then
+        set state.captured to -1
+    otherwise when kind equals (pointer-press with nothing) and state.captured equals -1 then
+        set state.captured to control-at with state, x, y
+        set state.owner to owner
+        set state.origin to y
+        set state.last-y to y
+        set state.dragging to no
+    otherwise when state.captured does not equal -1 and state.owner equals owner then
+        value target is state.captured
+        when target equals -2 or (target is at least 2 and target is less than (the length of state.entries) plus 2) then
+            when y is greater than state.origin plus 6.0 or y is less than state.origin minus 6.0 then set state.dragging to yes end when
+            when state.dragging then
+                evaluate scroll-by with state.panel, state.last-y minus y
+                set state.last-y to y
+            end when
+        end when
+        when kind equals (pointer-release with nothing) then
+            set state.captured to -1
+            when state.dragging or target does not equal (control-at with state, x, y) then give nothing end when
+            when target equals 0 then
+                evaluate focus-on with game, state, 0
+                evaluate place-caret with game, state.editor, x
+            otherwise when target equals 1 then
+                set state.save.enabled to state.editor.content does not equal ""
+                when button-activated with state.save, x, y, yes, no then evaluate save-note with game, state end when
+            otherwise when target is at least 2 then
+                evaluate activate with game, state, target
+            otherwise
+                evaluate focus-on with game, state, -1
+            end when
+        end when
+    end when
+end paragraph
+
+dispatch receives game as GameWindow, state as Notebook returns nothing begin paragraph
+    repeat for index from 0 to (input-event-count with game)
+        value kind is input-event-kind with game, index
+        when kind equals (input-key with nothing) then
+            value key is input-event-text with game, index
+            set state.space-activated to key equals "space" and state.focused is greater than 0
+            evaluate handle-key with game, state, key, (input-event-shift with game, index)
+        otherwise when kind equals (input-text with nothing) then
+            !!! Space can both activate a control and produce a text commit.
+            value committed is input-event-text with game, index
+            when not (state.space-activated and committed equals " ") then
+                when field-insert with state.editor, committed then
+                    set state.status to ""
+                otherwise when state.editor.focused then
+                    set state.status to "Note too long or invalid"
+                end when
+            end when
+            set state.space-activated to no
+        otherwise when kind equals (input-scroll with nothing) then
+            when hit-test with state.panel.bounds, (input-event-x with game, index), (input-event-y with game, index) then
+                set state.captured to -1
+                evaluate scroll-by with state.panel, (input-event-lines with game, index) times 48.0
+            end when
+        otherwise
+            set state.space-activated to no
+            evaluate pointer-action with game, state, kind, (input-event-id with game, index), (input-event-x with game, index), (input-event-y with game, index)
+        end when
+        when state.editing equals 0 then set state.draft to state.editor.content end when
+        when state.quitting then stop repeating end when
+    end repeat
+end paragraph
+
+paint-list receives game as GameWindow, state as Notebook, theme as DisplacerTheme returns nothing begin paragraph
+    value area is state.panel.bounds
+    value count is the length of state.entries
+    evaluate push-clip with game, area.x, area.y, area.width, area.height
+    when count equals 0 then
+        value center is area.x plus area.width over 2.0
+        evaluate draw-text-centered with game, "No notes yet", center, area.y plus area.height times 0.35, 24.0, theme.foreground
+        evaluate draw-text-centered with game, "Write a note above to start.", center, area.y plus area.height times 0.35 plus 34.0, 17.0, theme.muted
+    end when
+    variable row as number is (state.panel.offset over 64.0) becomes number
+    repeat while row is less than count
+        value box is viewport-box with state.panel, (row-box with state, row)
+        when box.y is at least area.y plus area.height then stop repeating end when
+        value serial is count minus row
+        variable fill as number is theme.surface
+        when state.focused equals (row plus 2) or state.editing equals serial then set fill to theme.selected end when
+        evaluate draw-rectangle with game, box.x, box.y, box.width, box.height, fill
+        when state.focused equals (row plus 2) or state.editing equals serial then
+            evaluate draw-rectangle with game, box.x, box.y, 3.0, box.height, theme.primary
+        end when
+        evaluate draw-text with game, (formatted "#{serial}"), box.x plus 12.0, box.y plus 20.0, 15.0, theme.accent
+        evaluate push-clip with game, box.x plus 58.0, box.y, box.width minus 70.0, box.height
+        evaluate draw-text with game, (state.entries at (serial minus 1)), box.x plus 58.0, box.y plus 18.0, 19.0, theme.foreground
+        evaluate pop-clip with game
+        set row to row plus 1
+    end repeat
+    value thumb is scroll-thumb with state.panel, 4.0, 20.0
+    when thumb.height is greater than 0.0 then evaluate draw-rectangle with game, thumb.x, thumb.y, thumb.width, thumb.height, theme.muted end when
+    evaluate pop-clip with game
+end paragraph
+
+paint receives game as GameWindow, state as Notebook, theme as DisplacerTheme, height as override double returns nothing begin paragraph
+    value area is state.panel.bounds
+    value top is state.editor.bounds.y
+    value right is area.x plus area.width
+    value count is the length of state.entries
+    value center is top over 2.0
+    !!! A small notebook spine and two ruled lines.
+    evaluate draw-rectangle with game, area.x, center minus 14.0, 24.0, 28.0, theme.primary
+    evaluate draw-rectangle with game, area.x plus 4.0, center minus 14.0, 2.0, 28.0, theme.page
+    evaluate draw-rectangle with game, area.x plus 10.0, center minus 6.0, 10.0, 2.0, theme.inverse
+    evaluate draw-rectangle with game, area.x plus 10.0, center minus 1.0, 7.0, 2.0, theme.inverse
+    variable title-size as override double is 32.0
+    when area.width is less than 310.0 then set title-size to 24.0 end when
+    evaluate draw-text with game, "Field Notes", area.x plus 36.0, center minus title-size over 2.0, title-size, theme.foreground
+    when state.editing is greater than 0 then
+        set state.cancel.focused to state.focused equals (count plus 2)
+        evaluate draw-button with game, state.cancel, theme
+    otherwise when area.width is at least 280.0 then
+        variable summary as text is formatted "{count} notes"
+        when count equals 1 then set summary to "1 note" end when
+        evaluate draw-text-right with game, summary, right, center minus 9.0, 17.0, theme.muted
+    end when
+    set state.save.focused to state.focused equals 1
+    set state.save.enabled to state.editor.content does not equal ""
+    set state.save.pressed to state.captured equals 1
+    evaluate draw-field with game, state.editor, theme
+    evaluate draw-button with game, state.save, theme
+    variable label as text is state.status
+    when label equals "" then
+        when state.editing is greater than 0 then
+            value serial is state.editing
+            set label to formatted "Editing #{serial}"
+        otherwise when state.protect-draft then
+            set label to "Draft protected. Autosave off."
+        otherwise
+            set label to "Newest first"
+        end when
+    end when
+    evaluate draw-text with game, label, area.x, top plus 62.0, 16.0, theme.muted
+    evaluate paint-list with game, state, theme
+    when height is at least 400.0 then
+        evaluate draw-text-centered with game, "Tap a note to edit", area.x plus area.width over 2.0, height minus 37.0, 16.0, theme.muted
+    end when
+end paragraph
+
+main returns override integer begin paragraph
+    value state is open-book with nothing
+    value theme is clay-theme with nothing
+    value game is needed of GameWindow with outcome being (open-canvas with "Field Notes", 480, 600)
+    value draft-file is data-file with "draft.txt"
+    variable previous as text is state.draft
+    repeat while needed of boolean with outcome being (wait-frame with game, theme.page)
+        value height is canvas-height with game
+        evaluate arrange with state, (canvas-width with game), height
+        evaluate dispatch with game, state
+        when not state.protect-draft and previous does not equal state.draft then
+            value replacing is exists with draft-file
+            when replacing and not (unchanged with draft-file, previous) then
+                set state.protect-draft to yes
+                set state.status to "Draft changed. Autosave off."
+            otherwise
+                consider save-line with draft-file, state.draft, replacing
+                    when Result.Ok holding written then set previous to state.draft
+                    when Result.Error holding failure then set state.status to "Could not keep draft"
+                end consider
+            end when
+        end when
+        evaluate paint with game, state, theme, height
+        evaluate needed of boolean with outcome being (show-frame with game)
+        when state.quitting then stop repeating end when
+    end repeat
+    evaluate needed of boolean with outcome being (close-game with game)
+    give 0
+end paragraph
