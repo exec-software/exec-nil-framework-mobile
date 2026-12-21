@@ -19,7 +19,8 @@ details. That means more than wrapping each platform's own controls:
 
 ## Order of work
 
-1. **Packages in `nilbuild`** — in review.
+1. **Packages in `nilbuild`** — in review. The [mobile preview](../README.md#source-packages-preview)
+   builds projects with source dependencies on all three targets.
 2. **An application canvas in the framework**: generalize the games layer into
    what a toolkit needs. Windows that redraw only when something changes, text
    input including the Android on-screen keyboard and input methods, cursors,
@@ -39,23 +40,30 @@ details. That means more than wrapping each platform's own controls:
 NIL-0032; the guide is `docs/tools/packages.md` in the framework. The new
 `nilbuild.package-contract` test passes, covering 28 cases. The full Linux
 CTest passes apart from `nil.darwin-heap-accounting`, which also fails on
-master. When this was written, CI had passed on Linux and the VS Code
-extension, and the macOS and one LLVM job were still running.
+master. Check [the PR](https://github.com/exec-software/exec-nil-framework/pull/53)
+for current CI and review status.
+
+The mobile preview was tested with `58e1b41`. Previously `nilbuild check`
+resolved package imports but `nilmobile` dropped them when it called the
+compiler. It now uses the resolved project description for every target.
+`tests/test_packages.py --windows --android` ran one Matrix project using
+a Matrix package and a transitive Ny package on Linux and under Wine.
+The same lock produced an unsigned Android APK with arm64-v8a and x86_64
+libraries. The package test has not yet run on an Android device.
 
 Next steps for packages:
 
-- Merge #53 after CI. Then move this repository's `framework-revision.txt` to
-  the merge commit.
+- Once #53 has passed review and merged, move this repository's
+  `framework-revision.txt` to the merge commit and retest the default SDK.
 - Native artifacts. The proposal is prebuilt libraries attached to each GitHub
   release, with checksums in `nil.package.nildata`. Installing then never runs
   a package's build scripts and needs no compiler. This is not decided yet.
 
 ### Webview as the first package
 
-- Tested locally: with a `nil.package.nildata` added to
-  `exec-nil-framework-webview` (on a throwaway local clone, not pushed), its
-  message-console example builds through a `dependencies` entry for the VM and
-  natively, and runs up to asking for the browser library.
+- The message-console example builds from a local `nilwebview` package for
+  the VM and natively. The Linux provider now runs the native example
+  through `nilmobile run`, as described below.
 - The webview repository has an open pull request #1, "Qualify native WebView
   providers and correct navigation and teardown", which passes real-browser
   checks on Linux, Windows and both macOS architectures in CI. It has not been
@@ -69,10 +77,19 @@ Next steps for packages:
 
 ### Running the webview on Linux
 
-The machine used so far now has `libgtk-4-dev` and `libwebkitgtk-6.0-dev`
-(GTK 4.22.4, WebKitGTK 2.52.6). The next step there was to build the Linux
-provider (`-DNILWEBVIEW_BUILD_PROVIDER=ON`) and run the message-console example
-in a real window. On a new Ubuntu machine, install the same two packages first.
+The Linux provider from WebView PR #1 (`63d3e49`) passed the real browser
+and synthetic checks with framework `58e1b41`. The message-console example
+also built with `nilmobile` from a local Git package, with the example's
+direct path to the WebView source removed. A real WebKitGTK window under
+Xvfb passed the page script check, Unicode and empty messages, navigation
+refusal and clean shutdown. GTK 4.14.5 and WebKitGTK 2.52.6 were used.
+The local package manifest has not been published.
+
+Build the separate provider with `-DNILWEBVIEW_BUILD_PROVIDER=ON` and the
+`libgtk-4-dev` and `libwebkitgtk-6.0-dev` development files. For a project
+with the example's assets, run
+`./nilmobile run message-console --target desktop --locked -- --provider "$NILWEBVIEW_PROVIDER" --html assets/index.html`.
+Set `NILWEBVIEW_PROVIDER` to the absolute path of the built provider.
 
 ### Platform parity (done)
 

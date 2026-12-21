@@ -23,6 +23,20 @@ platform is easier to reason about. The NIL virtual machine also builds and
 runs on Android. It can serve development later, such as replacing a program
 without reinstalling it.
 
+## Project resolution
+
+`nilmobile` asks `nilbuild describe --format json` for the entry point,
+output directory and ordered import paths. With source packages enabled,
+these paths include dependencies of dependencies. Package downloads and
+digest checks belong to `nilbuild`. The first resolution may create the lock
+unless `--locked` was requested. Once packages are resolved, the analyzer
+checks the project with the lock held fixed.
+
+All three targets compile from the project directory with the same SDK and
+import order as the analyzer. This matters because the compiler checks its
+working directory first. Running the build from an unrelated directory must
+never cause a module there to replace a checked package.
+
 ## What belongs where
 
 | Change | Home |

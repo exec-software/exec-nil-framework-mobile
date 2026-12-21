@@ -14,6 +14,13 @@ python3 -B scripts/audit-paths.py --root .
 
 `tests/test_desktop.py` checks the Linux and Windows builds, the latter under
 Wine. `--target` and `--part` select some of it.
+With the [package preview SDK](README.md#source-packages-preview), run
+`python3 -B tests/test_packages.py` to check a Matrix program that imports
+a Matrix package and its Ny dependency. The test uses temporary local Git
+repositories and a private cache. Add `--windows` to run the same program
+under Wine, or `--android` to inspect both native libraries in a release APK.
+The APK check does not install the app or require a device.
+
 `tests/test_device.py --device SERIAL` builds, installs and runs the console examples
 on a device or emulator and compares their output with the desktop build.
 `tests/test_ui.py --device SERIAL` checks interface controls the same way. Say

@@ -44,6 +44,12 @@ and for Linux a `.tar.gz` whose `install.sh` adds the program to the
 applications menu.
 `examples/hello-ny` is the same program in Ny.
 
+For Linux and Windows runs, put application arguments after `--`. For
+example, `./nilmobile run viewer --target desktop -- --html assets/index.html`
+passes two arguments to the program. It runs from the directory containing
+the executable and its packaged assets. Android launches an activity and
+does not accept command-line arguments.
+
 ## A project
 
 A project is an ordinary `nilbuild` project plus one file for mobile packaging:
@@ -64,6 +70,48 @@ A program keeps its files in the directory named by the environment variable
 `%LOCALAPPDATA%\IDENTIFIER` on Windows, and private storage on Android. Save
 when `is-suspend` reports that the window left the screen: Android may end a
 program in the background without another event.
+
+## Source packages (preview)
+
+Projects with dependencies need a package-aware `nilbuild`. The default
+framework pin predates [framework PR #53](https://github.com/exec-software/exec-nil-framework/pull/53).
+To try the source revision under review locally without moving the pin, run
+
+```sh
+scripts/update-sdk.sh --ref 58e1b410ecb33176e624dfeaecee0673f8655686
+python3 -B tests/test_packages.py
+```
+
+Add a `dependencies` array inside the project object in `nil.project.nildata`.
+For example, a sibling Git repository named `greet` with a
+[`nil.package.nildata` manifest](https://github.com/exec-software/exec-nil-framework/blob/58e1b410ecb33176e624dfeaecee0673f8655686/docs/tools/packages.md)
+and a `v1` tag can be imported with this entry.
+
+```text
+  dependencies is an array
+    item is an object
+      name is "greet"
+      git is "../greet"
+      tag is "v1"
+    end object
+  end array
+```
+
+Build once to generate `nil.lock.nildata` and commit it with the project.
+Use `--locked` on subsequent builds or runs to refuse a missing or outdated
+lock. The same lock works on every target.
+
+```sh
+./nilmobile build my-app --target desktop
+./nilmobile run my-app --target desktop --locked
+./nilmobile build my-app --target windows --locked
+./nilmobile build my-app --target android --locked
+```
+
+To follow a moved tag deliberately, run
+`sdk/nilbuild fetch --project my-app/nil.project.nildata --update` and review
+the lock changes. Packages supply Ny and Matrix sources. Any native provider
+still needs to be built and deployed for the target platform.
 
 ## Keeping the SDKs current
 

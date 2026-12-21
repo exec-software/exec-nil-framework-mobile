@@ -2,11 +2,13 @@
 """Checks for nilmobile that need neither an SDK nor a device."""
 import importlib.machinery
 import importlib.util
+import json
 import os
 import pathlib
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import types
@@ -31,6 +33,44 @@ class Versions(unittest.TestCase):
             self.assertEqual(nilmobile.newest(root, "android-*", "platform").name, "android-36.1")
             with self.assertRaises(nilmobile.Failure):
                 nilmobile.newest(root / "android-9", "*", "NDK")
+
+
+class ProjectResolution(unittest.TestCase):
+    def test_checked_and_compiled_imports_agree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory).resolve()
+            tools = types.SimpleNamespace(nil=root / "test sdk")
+            paths = [str(root), str(root / "app modules"), str(root / "cached dependency")]
+            description = {"name": "app", "entry": str(root / "main.matrix"),
+                           "outputDirectory": str(root / "out"), "includePaths": paths,
+                           "packages": [{"name": "greet"}]}
+            calls = []
+
+            def process(command, **options):
+                calls.append(command)
+                if command[1] == "describe":
+                    self.assertIsNone(options["stderr"], "fetch progress must stay out of JSON")
+                    return subprocess.CompletedProcess(command, 0, json.dumps(description))
+                if command[0].endswith("nilcompiler"):
+                    self.assertEqual(options["cwd"], root)
+                    self.assertEqual([command[i + 1] for i, flag in enumerate(command) if flag == "-I"], paths)
+                    self.assertIn(description["entry"], command)
+                return subprocess.CompletedProcess(command, 0)
+
+            with mock.patch.object(subprocess, "run", side_effect=process):
+                for locked in (True, False):
+                    project = nilmobile.Project(root, tools, locked=locked)
+                    project.check()
+                    project.compile("--no-bundle", output=project.build / "app.nil")
+                    self.assertEqual("--locked" in calls[-3], locked)
+                    self.assertIn("--locked", calls[-2])
+
+    def test_arguments_require_a_desktop_run(self):
+        for command, target in (("build", "desktop"), ("run", "android")):
+            result = subprocess.run([sys.executable, ROOT / "nilmobile", command, ".", "--target",
+                                     target, "--", "--provider"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("program arguments", result.stderr)
 
 
 class Manifest(unittest.TestCase):
