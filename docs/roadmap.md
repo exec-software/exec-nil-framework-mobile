@@ -31,8 +31,10 @@ format. Defer release distribution, binary hosting and registry work.
    keep each control inside its row. Ordered pointer events let one row
    capture a gesture until release or cancellation. Cursors, clipboard,
    text input including Android IME and accessibility integration remain open.
-3. **Displacer controls.** Expand the Matrix control set with buttons, text
-   fields, scrolling and focus traversal. Test each against the
+3. **Displacer controls.** The shared checkbox is in Daypack.
+   [Text buttons](https://github.com/exec-software/exec-nil-framework-displacer/pull/2)
+   are in review. Next come scrolling, focus traversal and text fields
+   with platform input methods. Test each against the
    [design specifications](https://github.com/exec-software/exec-displacer/tree/master/spec)
    and [porting matrix](https://github.com/exec-software/exec-displacer/blob/master/PORTING.md).
 4. **Styling extensions.** Keep theme roles independent from geometry and
@@ -80,6 +82,19 @@ resume, process restart and Back on an Android 16 x86_64 emulator. Live
 density changes and screen timeout followed by wake also passed there.
 Physical Android hardware, native Windows and hardware graphics checks
 remain open for this application.
+
+### Displacer buttons
+
+The [button guide](https://github.com/exec-software/exec-nil-framework-displacer/blob/634b50c9d7f3570333f8f2f2214f9f98dda96440/docs/button.md)
+describes the six text variants, four sizes, focus ring, loading indicator
+and release behavior. The locked package consumer and software-rendered
+pixel tests passed in the interpreter and native Linux builds. The display
+fixture also compiled for Windows and both Android architectures. An
+isolated Daypack copy passed the same interaction checks with the new
+package. Its committed lock still selects the original checkbox package.
+
+After review, switch Daypack to the merged Displacer commit, regenerate the
+lock and exercise a real button action with both keyboard and touch.
 
 ### WebView
 
