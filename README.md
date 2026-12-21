@@ -3,7 +3,7 @@
 Write an application in [Ny or Matrix](https://github.com/exec-software/exec-nil-framework)
 once and run it on Linux, Windows and Android. iOS is planned as experimental.
 
-[Architecture](docs/architecture.md) · [Platform support](docs/platform-support.md) ·
+[Architecture](docs/architecture.md) · [Platform support](docs/platform-support.md) · [Roadmap](docs/roadmap.md) ·
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 [![Support us on Ko-fi](https://img.shields.io/badge/Support_us-Ko--fi-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/execsoftware)
