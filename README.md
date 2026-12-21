@@ -82,7 +82,9 @@ any platform-specific widget code. Run it with Git and the pinned SDK.
 ./nilmobile run examples/daypack --target desktop --locked
 ```
 
-See [reusable NIL packages](docs/packages.md) for the package structure,
+GitHub hosts the source packages directly. To use sibling checkouts with
+the same lock and no Git network access, see [local development](docs/packages.md#local-development).
+The [package guide](docs/packages.md) also covers the manifest format,
 dependency graph and Linux WebView setup.
 
 The pinned SDK includes source packages. If you built an earlier SDK, run

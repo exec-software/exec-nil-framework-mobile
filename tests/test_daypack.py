@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch both packages from GitHub, then exercise Daypack on a private X server."""
+"""Fetch both locked packages, then exercise Daypack on a private X server."""
 import argparse
 import os
 from pathlib import Path

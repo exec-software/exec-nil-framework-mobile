@@ -36,6 +36,30 @@ class Versions(unittest.TestCase):
 
 
 class ProjectResolution(unittest.TestCase):
+    def test_local_packages_map_siblings_and_block_network_fallback(self):
+        with tempfile.TemporaryDirectory(prefix="nil siblings ") as directory:
+            root = pathlib.Path(directory).resolve()
+            local = root / "exec-nil-framework-sample"
+            # Linked worktrees have a .git file instead of a directory.
+            local.mkdir()
+            (local / ".git").touch()
+            url = "https://github.com/exec-software/" + local.name + ".git"
+            command = [sys.executable, ROOT / "scripts/local-packages.py", "--root", root]
+            env = dict(os.environ, LC_ALL="C", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                       GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="example.keep", GIT_CONFIG_VALUE_0="set")
+
+            def output(*args):
+                return subprocess.check_output(command + list(args), env=env, cwd=root, text=True).strip()
+
+            # --get-url applies Git's rewrite rules without making any connection.
+            self.assertEqual(output("git", "ls-remote", "--get-url", url), local.as_uri())
+            self.assertEqual(output("git", "config", "--get", "example.keep"), "set")
+            self.assertEqual(output(sys.executable, "-c", "import os; print(os.environ['GIT_ALLOW_PROTOCOL'])"), "file")
+            missing = subprocess.run(command + ["git", "ls-remote", "https://example.invalid/missing.git"],
+                                     env=env, cwd=root, text=True, capture_output=True, timeout=5)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("transport 'https' not allowed", missing.stderr)
+
     def test_checked_and_compiled_imports_agree(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory).resolve()

@@ -13,8 +13,61 @@ state, screen composition and platform packaging in the consumer.
 | `nildisplacer` | [exec-nil-framework-displacer](https://github.com/exec-software/exec-nil-framework-displacer) | A Clay theme and a checkbox drawn on the NIL canvas. Depends on `nillayout`. |
 | `nilwebview` | [exec-nil-framework-webview](https://github.com/exec-software/exec-nil-framework-webview/pull/2) | Matrix browser API, currently in review. Requires a separate native provider. |
 
-These are Git source dependencies. A hosted registry, version ranges and
-automatic installation of platform libraries are outside the current format.
+## GitHub as the source host
+
+Each library lives in an ordinary Git repository. Its root
+`nil.package.nildata` describes the package. For example, this is enough
+to expose `src/nillayout/package.matrix` as `nillayout`.
+
+```text
+nildata 1
+object
+  schema is "nil.package.v1"
+  name is "nillayout"
+  license is "MIT"
+  importPaths is an array
+    item is "src"
+  end array
+end object
+```
+
+The [Daypack project](../examples/daypack/nil.project.nildata) names a
+GitHub HTTPS URL and a full commit. A tag also works. On first build
+`nilbuild` fetches the dependency graph, records commits and file digests
+in `nil.lock.nildata`, and compiles the imported sources with the application.
+Commit the lock and use `--locked` for reproducible builds. A cold cache
+still needs access to the pinned commits. The optional `fetch` command fills
+the cache without compiling. Neither a registry nor a release upload is
+required. Native providers are built separately.
+
+## Local development
+
+For a new development project, `git` in a dependency can be a local Git path
+relative to `nil.project.nildata`. A dependency declared inside another
+package must use a URL, such as an absolute `file://` URL, for local Git.
+Keep machine-specific paths out of shared manifests.
+
+For existing GitHub pins, put the relevant checkouts beside the mobile
+repository. Daypack needs both `exec-nil-framework-displacer` and
+`exec-nil-framework-layout`. From the mobile root, run
+
+```sh
+scripts/local-packages.py ./nilmobile run examples/daypack --target desktop --locked
+scripts/local-packages.py sdk/nilbuild build --project examples/daypack/nil.project.nildata --locked --target all
+```
+
+Use `scripts/local-packages.py --root DIR` before the command if the
+checkouts have a different parent. The launcher maps matching
+`https://github.com/exec-software/exec-nil-framework-*.git` URLs to local
+repositories for that command only. Git can use only its file transport,
+including for indirect dependencies. Fetch messages still show the declared
+URLs. A missing commit on a cache miss fails locally. The default cache is
+`.deps/local-packages` unless `NIL_PACKAGE_CACHE` is set.
+
+Both routes use committed snapshots. Uncommitted library edits are excluded.
+To try a new revision before pushing, commit it locally and change the pin
+in a development project. Run `nilbuild fetch` through the launcher to
+refresh that project's lock. Keep unpublished pins local.
 
 ## Run Daypack
 
@@ -50,7 +103,7 @@ both. WebView is optional and absent from this dependency graph.
 ## Add a library
 
 1. Identify an API that another application could import on its own. Use
-   `exec-software/exec-nil-framework-<name>` for the public repository. Use a
+   `exec-nil-framework-<name>` for the repository. Use a
    compact lowercase `nil<name>` for the package and top-level Matrix book.
    Keep `nil.std` for the SDK standard library.
 2. Put a [nil.package.v1 manifest](https://github.com/exec-software/exec-nil-framework/blob/874621388dc3ea280c11245ae317490b0163c202/docs/tools/packages.md)
@@ -59,9 +112,9 @@ both. WebView is optional and absent from this dependency graph.
    full commit pins. A released tag can also be resolved and locked.
 3. Test a separate consumer from a fresh cache without direct paths into the
    library. Run the same contract through the VM and native compiler. Resolve
-   the public Git URL from a real application and check its lock into Git.
+   the local Git dependency from a real application and verify its lock.
    Review license notices for the application archives.
-4. Match the public repositories with a license, contribution and security
+4. For a public repository, include a license, contribution and security
    guidance, funding link, path and history scans, required CI checks and
    protected `master`. Keep provider builds explicit. Fetching a package
    should never require executing a package install script.

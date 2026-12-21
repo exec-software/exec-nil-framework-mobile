@@ -25,9 +25,10 @@ repositories and a private cache. Add `--windows` to run the same program
 under Wine, or `--android` to inspect both native libraries in a release APK.
 The APK check does not install the app or require a device.
 
-Run `python3 -B tests/test_daypack.py --windows --android` for the
-[public package example](docs/packages.md). It needs GitHub access, Xvfb,
-xdotool and software OpenGL. The two optional flags add Wine and Android
+With [local package checkouts](docs/packages.md#local-development), run
+`scripts/local-packages.py python3 -B tests/test_daypack.py --windows --android`.
+Omit the launcher to fetch from GitHub. This test needs Xvfb, xdotool
+and software OpenGL. The two optional flags add Wine and Android
 build tools respectively. It runs the checkbox interaction and restart
 checks on private displays and inspects the unsigned APK without a device.
 

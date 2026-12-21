@@ -13,12 +13,13 @@ canvas. WebView remains a separate, optional browser surface.
 
 ## Package strategy
 
-Build reusable pieces as public `exec-nil-framework-*` repositories with
+Develop reusable pieces in `exec-nil-framework-*` repositories with
 consistent `nil<name>` imports, a root `nil.package.nildata` and consumer
 tests. Use those packages in applications as the framework grows. Keep
 platform adapters and application-specific behavior in their respective
-projects. [Package conventions and examples](packages.md) describe the
-workflow, including the current Git distribution model and future hosting.
+projects. Use [local Git checkouts](packages.md#local-development) during
+development. GitHub already hosts the existing source packages in the same
+format. Defer release distribution, binary hosting and registry work.
 
 ## Order of work
 
@@ -62,8 +63,9 @@ libraries without a compiler or running build scripts from a package.
 
 ### Packaged applications
 
-Daypack fetched both public repositories from an empty cache and used one
-committed lock for every target. [The regression test](../tests/test_daypack.py)
+Daypack resolved identical package trees from GitHub and from local sibling
+checkouts using separate empty caches and the same committed lock. Both
+routes built VM and native targets. [The regression test](../tests/test_daypack.py)
 checks keyboard and pointer activation, saved selections and restart under
 the interpreter, native Linux and Windows under Wine. It inspects an unsigned
 Android APK for both architectures. Device and hardware rendering checks
@@ -80,7 +82,7 @@ The [Linux run](packages.md#webview-on-linux) through `nilmobile` passed the
 page script check, Unicode and empty messages, navigation refusal and clean
 shutdown using WebKitGTK under Xvfb.
 
-After review, validate the merged revision before tagging a release. Native
+After review, validate the merged revision against a local consumer. Native
 provider deployment is still separate. There is no Android provider. Windows
 uses MSVC and WebView2 for the provider while mobile uses MinGW for the app.
 
