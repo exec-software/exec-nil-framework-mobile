@@ -25,12 +25,14 @@ std::mutex lock;
 std::condition_variable changed;
 std::vector<Input> waiting;
 ANativeWindow *offered;
+double offered_density = 1.0;
 std::uint64_t offer; // counts the surfaces handed over
 
-void push(Input input) {
+void push(Input input, bool motion = false) {
   std::lock_guard<std::mutex> guard(lock);
   // Only movement may be dropped when a program does not read its input.
-  if (waiting.size() < 4096 || input.kind != Input::Kind::pointer || !input.down) waiting.push_back(std::move(input));
+  if (motion && waiting.size() >= 4096) return;
+  waiting.push_back(std::move(input));
   changed.notify_all();
 }
 
@@ -106,7 +108,10 @@ public:
       std::lock_guard<std::mutex> guard(lock);
       if (seen_ != offer) {
         seen_ = offer; window = offered;
-        if (window) ANativeWindow_acquire(window);
+        if (window) {
+          ANativeWindow_acquire(window);
+          density_ = offered_density;
+        }
         fresh_ = true;
       }
     }
@@ -133,6 +138,9 @@ public:
     width = wide; height = high;
     return true;
   }
+#ifdef NIL_GAME_HAS_DENSITY
+  double density() override { return density_; }
+#endif
   void present() override {
     if (eglSwapBuffers(display_, surface_)) {
       retried_loss_ = false;
@@ -212,6 +220,7 @@ private:
   EGLContext context_ = EGL_NO_CONTEXT;
   EGLSurface surface_ = EGL_NO_SURFACE;
   ANativeWindow *window_ = nullptr;
+  double density_ = 1.0;
   std::uint64_t seen_ = 0;
   bool fresh_ = false, lost_ = false, retried_loss_ = false, hidden_ = false;
   bool waiting_for_input_ = false;
@@ -243,12 +252,13 @@ std::unique_ptr<Platform> open_platform(const std::string &title, int width, int
 
 using ny::game::Input;
 
-extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_surface(JNIEnv *env, jclass, jobject surface) {
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_surface(JNIEnv *env, jclass, jobject surface, jfloat density) {
   std::lock_guard<std::mutex> guard(ny::game::lock);
   // The program's thread may still hold the old surface. It is reference
   // counted, so drawing on it until the next frame fails without harm.
   if (ny::game::offered) ANativeWindow_release(ny::game::offered);
   ny::game::offered = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
+  ny::game::offered_density = density > 0 ? density : 1.0;
   ++ny::game::offer;
 #ifdef NIL_GAME_HAS_REDRAW
   // The renderer might not enter poll() until after this notification. Keep
@@ -260,10 +270,11 @@ extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_surface(JNIE
   ny::game::changed.notify_all();
 }
 
-extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_pointer(JNIEnv *, jclass, jint id, jfloat x, jfloat y, jboolean down) {
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_pointer(JNIEnv *, jclass, jint id, jfloat x, jfloat y,
+                                                                         jboolean down, jboolean motion) {
   Input input;
   input.kind = Input::Kind::pointer; input.id = id; input.x = x; input.y = y; input.down = down;
-  ny::game::push(std::move(input));
+  ny::game::push(std::move(input), motion);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_key(JNIEnv *env, jclass, jstring name, jboolean down) {

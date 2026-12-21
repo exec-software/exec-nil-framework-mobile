@@ -50,7 +50,10 @@ Further failures wait for input or another surface change.
 
 The Daypack regression exercised loose NIL, a bundled executable, native
 Linux and Windows under Wine with software rendering. It verified keyboard
-and pointer input, a click after a 50% resize, saved selections and restart.
+and pointer input, capture cancellation, saved selections and restart.
+It switches from 440 × 568 to 760 × 420 and back to a 320 × 480 layout.
+An additional Linux run at 150% scaling checked logical hit testing before
+and after a resize. The framework tests also change density while running.
 The [Win32 test](../tests/test_wait_frame_windows.py) checks that an idle
 window produces no frames and covers repaint, a resize during a press,
 minimize, restore and close under Wine.
@@ -100,7 +103,8 @@ full test suite.
 - No sensors or permissions.
 - Games have no gamepads, 3D, custom shaders or streamed music. The canvas
   supports drawn controls but lacks native widgets and an on-screen keyboard.
-  Canvases scale to fit and cannot extend into the black margins.
+  Fixed game canvases scale to fit. Responsive canvases use the full
+  available drawing area.
 - Interface controls are those of `nil.std.ui`: labels, buttons, single-line
   and password entries, text areas, checkboxes, radio buttons, drop-downs,
   lists, sliders, progress bars, separators, images, rows, columns, grids and

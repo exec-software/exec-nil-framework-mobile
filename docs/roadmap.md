@@ -25,12 +25,12 @@ format. Defer release distribution, binary hosting and registry work.
 
 1. **Source packages and a first control.** [Daypack](packages.md#run-daypack)
    uses `nildisplacer` and its transitive dependency `nillayout`. The shared
-   checkbox and Clay theme run on the fixed logical canvas from `nil.std.game`.
-2. **Application canvas.** Daypack now uses `wait-frame` to redraw on demand.
-   The canvas still scales a fixed layout and the checkbox activates on press.
-   Next come responsive bounds, clipping, density scaling, ordered pointer
-   events with cancellation, cursors, clipboard, text input including Android
-   IME and accessibility integration.
+   checkbox and Clay theme draw on the shared `nil.std.game` canvas.
+2. **Application canvas.** Daypack uses `open-canvas` and `wait-frame` for
+   responsive bounds, display scaling and on-demand drawing. Nested clips
+   keep each control inside its row. Ordered pointer events let one row
+   capture a gesture until release or cancellation. Cursors, clipboard,
+   text input including Android IME and accessibility integration remain open.
 3. **Displacer controls.** Expand the Matrix control set with buttons, text
    fields, scrolling and focus traversal. Test each against the
    [design specifications](https://github.com/exec-software/exec-displacer/tree/master/spec)
@@ -69,7 +69,8 @@ libraries without a compiler or running build scripts from a package.
 Daypack resolved identical package trees from GitHub and from local sibling
 checkouts using separate empty caches and the same committed lock. Both
 routes built VM and native targets. [The regression test](../tests/test_daypack.py)
-checks keyboard and pointer activation, resizing, saved selections and restart
+checks keyboard activation, drag and focus cancellation, resize during
+capture, wide and narrow layouts, saved selections and restart
 for loose NIL, bundled and native Linux builds and Windows under Wine.
 It inspects an unsigned Android APK for both architectures. Device and
 hardware rendering checks remain open for this application.

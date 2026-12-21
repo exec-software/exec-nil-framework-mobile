@@ -138,11 +138,17 @@ output and OpenGL (ES 3.0 here) through `game_platform.hpp`. The framework has
 Linux and Windows; `platform/android/native/game_platform.cpp` and `Game.java`
 add Android:
 
-- **Surface.** A `SurfaceView` fills the screen, with the system bars hidden and
-  black margins of equal width where the canvas has another shape or the screen
-  has a cutout. The canvas decides between portrait and landscape.
+- **Surface.** A `SurfaceView` fills the area inside the display cutout with
+  the system bars hidden. The initial size selects portrait or landscape.
+  `open-game` scales a fixed canvas to fit with black margins. `open-canvas`
+  uses all available space, dividing pixels by Android's display density.
+  The adapter reports a new density even if the pixel dimensions stay fixed.
 - **Threads.** The program draws on its own thread and waits for the display
   there. Android's main thread only passes on touches, keys and surface changes.
+- **Pointer input.** The adapter preserves touch IDs and press and release
+  edges. It can discard excess motion while the program is busy. Focus loss,
+  a cancelled touch or suspension abandons the current gesture. Daypack
+  remembers which row and pointer began the press and checks both on release.
 - **Frame scheduling.** Games use `next-frame` for continuous animation.
   Daypack uses `wait-frame` to sleep between interactions. The Android
   adapter queues a repaint when the surface changes and lets the screen

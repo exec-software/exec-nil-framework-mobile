@@ -28,7 +28,14 @@ def exercise(command, work, env):
             if saved.exists() and saved.read_text() == str(state):
                 return
             time.sleep(0.05)
-        raise AssertionError(f"expected saved selection {state}")
+        actual = saved.read_text() if saved.exists() else "missing"
+        raise AssertionError(f"expected saved selection {state}, got {actual}")
+
+    def unchanged(state, action):
+        # Wait for the input to be dispatched before asserting a negative.
+        time.sleep(0.25)
+        if saved.read_text() != str(state):
+            raise AssertionError(f"{action} changed the selection to {saved.read_text()}")
 
     for first in (True, False):
         with subprocess.Popen(command, env=env, cwd=work) as app:
@@ -40,17 +47,48 @@ def exercise(command, work, env):
                     expect(1)
                     x("key", "Tab", "space")
                     expect(3)
+                    # A press captures the fourth row. Dragging into the
+                    # fifth and releasing there must toggle neither row.
+                    x("mousemove", "--window", window, "190", "370", "mousedown", "1")
+                    unchanged(3, "press before release")
+                    x("mousemove", "--window", window, "190", "447", "mouseup", "1")
+                    unchanged(3, "drag to another row")
+
+                    # X11's None focus target sends FocusOut without opening
+                    # another window. Releasing after refocus must do nothing.
+                    x("mousemove", "--window", window, "190", "370", "mousedown", "1")
+                    x("windowfocus", "0")
+                    time.sleep(0.15)
+                    x("windowfocus", "--sync", window)
+                    x("mouseup", "1")
+                    unchanged(3, "focus loss during capture")
+
                     # The label of the fourth row, away from the checkbox mark.
                     x("mousemove", "--window", window, "190", "370", "click", "1")
                     expect(11)
-                    # At 1.5x the fifth row is below the original list. A
-                    # delayed tap must wake the canvas and use its new scale.
-                    x("windowsize", "--sync", window, "660", "852")
+
+                    # The fourth item moves to the right-hand column.
+                    # A resize must cancel the gesture even if it ends
+                    # over that item's new bounds.
+                    x("mousedown", "1")
+                    unchanged(11, "second press before release")
+                    x("windowsize", "--sync", window, "760", "420")
                     time.sleep(0.6)
-                    x("mousemove", "--window", window, "285", "678", "click", "1")
-                    expect(27)
+                    x("mousemove", "--window", window, "610", "220", "mouseup", "1")
+                    unchanged(11, "resize during capture")
+
+                    # These points lie beyond the old letterboxed canvas.
+                    # The second item is now on the right of the first row.
+                    x("mousemove", "--window", window, "610", "126", "click", "1")
+                    expect(9)
+                    x("mousemove", "--window", window, "610", "313", "click", "1")
+                    expect(25)
+                    # Return to one column on a phone-sized canvas.
+                    x("windowsize", "--sync", window, "320", "480")
+                    x("mousemove", "--window", window, "184", "246", "click", "1")
+                    expect(29)
                 else:
-                    expect(26)
+                    expect(28)
                 x("key", "Escape")
                 if app.wait(timeout=6):
                     raise AssertionError("Daypack exited with an error")
@@ -111,17 +149,17 @@ def check(root, windows, android):
                 raise TimeoutError("Xvfb did not provide a display number")
             env["DISPLAY"] = f":{int(pipe.readline())}"
         exercise([sdk / "nilinterpreter", "--no-ai", build_dir / "desktop/daypack.nil"], root, env)
-        print("ok   Daypack interpreter keyboard, pointer and restart")
+        print("ok   Daypack interpreter keyboard, capture, resize and restart")
         exercise([bundled], root, env)
-        print("ok   Daypack bundled keyboard, pointer and restart")
+        print("ok   Daypack bundled keyboard, capture, resize and restart")
         exercise([program], root, env)
-        print("ok   Daypack Linux keyboard, pointer and restart")
+        print("ok   Daypack Linux keyboard, capture, resize and restart")
         if windows:
             env.update(WINEPREFIX=str(root / "wine"), WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree=;mshtml=",
                        NIL_DATA_DIRECTORY="Z:" + str(root).replace("/", "\\"))
             try:
                 exercise(["wine", windows_program], root, env)
-                print("ok   Daypack Windows keyboard, pointer and restart under Wine")
+                print("ok   Daypack Windows keyboard, capture, resize and restart under Wine")
             finally:
                 subprocess.run(["wineserver", "-k"], env=env, timeout=10, check=False)
                 subprocess.run(["wineserver", "-w"], env=env, timeout=10, check=False)
