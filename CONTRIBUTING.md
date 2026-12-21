@@ -4,6 +4,10 @@ Keep public behavior in Ny or Matrix where possible; native code implements
 the platform boundary. Shared language, compiler and standard-library changes
 belong in the NIL Framework.
 
+Open a pull request against `master`. The `secrets` check must pass and all
+review conversations must be resolved. New commits dismiss stale approvals.
+Someone other than the person who pushed the latest changes must approve them.
+
 Run the checks before submitting:
 
 ```sh
@@ -14,7 +18,7 @@ python3 -B scripts/audit-paths.py --root .
 
 `tests/test_desktop.py` checks the Linux and Windows builds, the latter under
 Wine. `--target` and `--part` select some of it.
-With the [package preview SDK](README.md#source-packages-preview), run
+With the [pinned SDK](README.md#source-packages), run
 `python3 -B tests/test_packages.py` to check a Matrix program that imports
 a Matrix package and its Ny dependency. The test uses temporary local Git
 repositories and a private cache. Add `--windows` to run the same program

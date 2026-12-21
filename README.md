@@ -30,7 +30,7 @@ with a platform, build-tools and an NDK. `ANDROID_HOME` defaults to
 Debian and Ubuntu; install it before building the SDK.
 
 ```sh
-scripts/update-sdk.sh     # build the pinned NIL release into sdk/
+scripts/update-sdk.sh     # build the pinned NIL revision into sdk/
 ./nilmobile doctor        # show the tools and device that will be used
 ./nilmobile run examples/hello-matrix --target desktop
 ./nilmobile run examples/notes --target windows     # under Wine
@@ -71,20 +71,14 @@ A program keeps its files in the directory named by the environment variable
 when `is-suspend` reports that the window left the screen: Android may end a
 program in the background without another event.
 
-## Source packages (preview)
+## Source packages
 
-Projects with dependencies need a package-aware `nilbuild`. The default
-framework pin predates [framework PR #53](https://github.com/exec-software/exec-nil-framework/pull/53).
-To try the source revision under review locally without moving the pin, run
-
-```sh
-scripts/update-sdk.sh --ref 58e1b410ecb33176e624dfeaecee0673f8655686
-python3 -B tests/test_packages.py
-```
+The pinned SDK includes source packages. If you built an earlier SDK, run
+`scripts/update-sdk.sh` to refresh it. Git must be on your `PATH`.
 
 Add a `dependencies` array inside the project object in `nil.project.nildata`.
 For example, a sibling Git repository named `greet` with a
-[`nil.package.nildata` manifest](https://github.com/exec-software/exec-nil-framework/blob/58e1b410ecb33176e624dfeaecee0673f8655686/docs/tools/packages.md)
+[`nil.package.nildata` manifest](https://github.com/exec-software/exec-nil-framework/blob/874621388dc3ea280c11245ae317490b0163c202/docs/tools/packages.md)
 and a `v1` tag can be imported with this entry.
 
 ```text
@@ -116,8 +110,9 @@ still needs to be built and deployed for the target platform.
 ## Keeping the SDKs current
 
 `scripts/update-sdk.sh --latest` moves the pins in `framework-revision.txt` and
-`sqlite-release.txt` to the newest stable releases and builds them. `--ref master` tries unreleased
-framework work without moving the pin. NIL releases are source releases, so
+`sqlite-release.txt` to the newest stable releases and builds them. A stable
+release may predate features such as source packages in the pinned commit.
+`--ref master` tries unreleased framework work without moving the pin. NIL releases are source releases, so
 the script builds the SDK locally, together with an Android runtime per ABI.
 
 Android tools are not pinned: `nilmobile` uses the newest platform,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build the NIL SDK this project uses, from a published framework release.
+# Build the NIL SDK this project uses from a framework revision.
 #
-#   update-sdk.sh              build the release pinned in framework-revision.txt
+#   update-sdk.sh              build the revision pinned in framework-revision.txt
 #   update-sdk.sh --latest     move both pins to the newest stable releases, then build
 #   update-sdk.sh --ref REF    build a branch, tag or commit without moving the pin
 #

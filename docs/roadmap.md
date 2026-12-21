@@ -19,7 +19,7 @@ details. That means more than wrapping each platform's own controls:
 
 ## Order of work
 
-1. **Packages in `nilbuild`** — in review. The [mobile preview](../README.md#source-packages-preview)
+1. **Packages in `nilbuild`** landed in the framework. The [pinned SDK](../README.md#source-packages)
    builds projects with source dependencies on all three targets.
 2. **An application canvas in the framework**: generalize the games layer into
    what a toolkit needs. Windows that redraw only when something changes, text
@@ -32,32 +32,26 @@ details. That means more than wrapping each platform's own controls:
 
 ## Where things stand
 
-### Framework: source packages (pull request #53, branch `source-packages`)
+### Framework source packages
 
 `nilbuild` resolves Ny and Matrix packages from git. A project lists
 `dependencies` (name, git location, tag or commit), and the lock file
 `nil.lock.nildata` records each commit and a digest of its files. The design is
-NIL-0032; the guide is `docs/tools/packages.md` in the framework. The new
-`nilbuild.package-contract` test passes, covering 28 cases. The full Linux
-CTest passes apart from `nil.darwin-heap-accounting`, which also fails on
-master. Check [the PR](https://github.com/exec-software/exec-nil-framework/pull/53)
-for current CI and review status.
+NIL-0032. The framework guide is `docs/tools/packages.md`.
+[Framework PR #53](https://github.com/exec-software/exec-nil-framework/pull/53)
+merged at `8746213`, now pinned in `framework-revision.txt`. The framework's
+`nilbuild.package-contract` covers 28 cases.
 
-The mobile preview was tested with `58e1b41`. Previously `nilbuild check`
-resolved package imports but `nilmobile` dropped them when it called the
-compiler. It now uses the resolved project description for every target.
+`nilmobile` uses the resolved project description for every target.
 `tests/test_packages.py --windows --android` ran one Matrix project using
 a Matrix package and a transitive Ny package on Linux and under Wine.
 The same lock produced an unsigned Android APK with arm64-v8a and x86_64
 libraries. The package test has not yet run on an Android device.
 
-Next steps for packages:
-
-- Once #53 has passed review and merged, move this repository's
-  `framework-revision.txt` to the merge commit and retest the default SDK.
-- Native artifacts. The proposal is prebuilt libraries attached to each GitHub
-  release, with checksums in `nil.package.nildata`. Installing then never runs
-  a package's build scripts and needs no compiler. This is not decided yet.
+The remaining design question is how to distribute native libraries. One
+proposal is to attach prebuilt libraries to each GitHub release and include
+checksums in `nil.package.nildata`. This would let applications install the
+libraries without a compiler or running build scripts from a package.
 
 ### Webview as the first package
 
