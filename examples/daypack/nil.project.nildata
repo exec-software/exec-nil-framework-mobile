@@ -1,0 +1,14 @@
+nildata 1
+object
+  schema is "nil.project.v1"
+  name is "daypack"
+  entry is "src/main.matrix"
+  outputDirectory is "build"
+  dependencies is an array
+    item is an object
+      name is "nildisplacer"
+      git is "https://github.com/exec-software/exec-nil-framework-displacer.git"
+      commit is "6c159ee23730f6b04efd4c565d351a5e90dc5601"
+    end object
+  end array
+end object

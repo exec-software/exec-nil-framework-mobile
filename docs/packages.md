@@ -1,0 +1,110 @@
+# Building with reusable NIL packages
+
+The same Matrix package can serve a desktop application, an Android app and
+another framework. Give each reusable library its own repository and test
+it through the same public imports an application uses. Keep application
+state, screen composition and platform packaging in the consumer.
+
+## Packages in use
+
+| Package | Source | What it provides |
+| --- | --- | --- |
+| `nillayout` | [exec-nil-framework-layout](https://github.com/exec-software/exec-nil-framework-layout) | Rectangles, insets, rows, columns and hit testing without a window |
+| `nildisplacer` | [exec-nil-framework-displacer](https://github.com/exec-software/exec-nil-framework-displacer) | A Clay theme and a checkbox drawn on the NIL canvas. Depends on `nillayout`. |
+| `nilwebview` | [exec-nil-framework-webview](https://github.com/exec-software/exec-nil-framework-webview/pull/2) | Matrix browser API, currently in review. Requires a separate native provider. |
+
+These are Git source dependencies. A hosted registry, version ranges and
+automatic installation of platform libraries are outside the current format.
+
+## Run Daypack
+
+[Daypack](../examples/daypack/src/main.matrix) is a packing list. Tap a row
+or click its label, or move focus with Tab or the arrow keys and toggle with
+Space. It saves each change in the application's data directory and restores
+the list at startup. Escape closes the desktop window.
+
+With the [SDK and target tools](../README.md#build-and-run) installed, run
+these commands from the mobile repository.
+
+```sh
+sdk/nilbuild fetch --project examples/daypack/nil.project.nildata --locked
+./nilmobile run examples/daypack --target desktop --locked
+./nilmobile run examples/daypack --target windows --locked
+./nilmobile build examples/daypack --target android --locked --release
+```
+
+The [application manifest](../examples/daypack/nil.project.nildata) requests
+only `nildisplacer`. Its [package manifest](https://github.com/exec-software/exec-nil-framework-displacer/blob/6c159ee23730f6b04efd4c565d351a5e90dc5601/nil.package.nildata)
+requests `nillayout`. The [application lock](../examples/daypack/nil.lock.nildata)
+records both exact commits and file digests. The same source uses both modules.
+
+```matrix
+read everything from nildisplacer
+read everything from nillayout
+```
+
+Daypack places rows and owns the saved selections. The control package handles
+activation and drawing. It uses logical bounds from the layout package for
+both. WebView is optional and absent from this dependency graph.
+
+## Add a library
+
+1. Identify an API that another application could import on its own. Use
+   `exec-software/exec-nil-framework-<name>` for the public repository. Use a
+   compact lowercase `nil<name>` for the package and top-level Matrix book.
+   Keep `nil.std` for the SDK standard library.
+2. Put a [nil.package.v1 manifest](https://github.com/exec-software/exec-nil-framework/blob/874621388dc3ea280c11245ae317490b0163c202/docs/tools/packages.md)
+   at the repository root in `nil.package.nildata`. Expose `src` and put public
+   declarations in `src/<package>/package.matrix`. Use HTTPS dependencies with
+   full commit pins. A released tag can also be resolved and locked.
+3. Test a separate consumer from a fresh cache without direct paths into the
+   library. Run the same contract through the VM and native compiler. Resolve
+   the public Git URL from a real application and check its lock into Git.
+   Review license notices for the application archives.
+4. Match the public repositories with a license, contribution and security
+   guidance, funding link, path and history scans, required CI checks and
+   protected `master`. Keep provider builds explicit. Fetching a package
+   should never require executing a package install script.
+
+When upgrading a dependency, change the manifest pin, run `nilbuild fetch`
+in the project directory and review the lock diff. All dependents must agree
+on one revision per package. Preserve package names and manifests when a
+registry becomes available so existing applications can keep their imports.
+
+## WebView on Linux
+
+The tested [WebView package revision](https://github.com/exec-software/exec-nil-framework-webview/commit/915db2859f2d659c674cfd6bb3f4d5d7e2d52aa4)
+includes the changes from [provider PR #1](https://github.com/exec-software/exec-nil-framework-webview/pull/1).
+It is a review commit. Check the merged revision before adopting it for release.
+Use the [provider build instructions](https://github.com/exec-software/exec-nil-framework-webview/blob/915db2859f2d659c674cfd6bb3f4d5d7e2d52aa4/README.md#build-and-try-the-example)
+with GTK4 and WebKitGTK 6.0 development files. Set `NILWEBVIEW_PROVIDER` to the
+absolute path of the trusted library.
+
+Copy the example's `src` and `assets` directories into a new `message-console`
+project. Use this `nil.project.nildata` so the compiler cannot fall back to
+the example's relative path to the library.
+
+```text
+nildata 1
+object
+  schema is "nil.project.v1"
+  name is "nilwebview-message-console"
+  entry is "src/main.matrix"
+  dependencies is an array
+    item is an object
+      name is "nilwebview"
+      git is "https://github.com/exec-software/exec-nil-framework-webview.git"
+      commit is "915db2859f2d659c674cfd6bb3f4d5d7e2d52aa4"
+    end object
+  end array
+end object
+```
+
+```sh
+sdk/nilbuild fetch --project message-console/nil.project.nildata
+./nilmobile run message-console --target desktop --locked -- \
+  --provider "$NILWEBVIEW_PROVIDER" --html assets/index.html
+```
+
+The source package supplies the browser API. The native provider and system
+browser engine remain platform dependencies. There is no Android provider yet.

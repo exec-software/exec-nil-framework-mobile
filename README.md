@@ -73,6 +73,18 @@ program in the background without another event.
 
 ## Source packages
 
+[Daypack](docs/packages.md#run-daypack) is a working example with a committed
+lock. Its packing list uses a shared Displacer checkbox and Clay theme on the
+NIL canvas. The application imports the control and layout packages without
+any platform-specific widget code. Run it with Git and the pinned SDK.
+
+```sh
+./nilmobile run examples/daypack --target desktop --locked
+```
+
+See [reusable NIL packages](docs/packages.md) for the package structure,
+dependency graph and Linux WebView setup.
+
 The pinned SDK includes source packages. If you built an earlier SDK, run
 `scripts/update-sdk.sh` to refresh it. Git must be on your `PATH`.
 

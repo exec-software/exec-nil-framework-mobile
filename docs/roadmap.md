@@ -5,30 +5,37 @@ read it before continuing.
 
 ## Direction
 
-nil-mobile is becoming a native application framework in the spirit of Qt: one
-Ny or Matrix codebase, every platform, without the application caring about UI
-details. That means more than wrapping each platform's own controls:
+The goal is a Qt-style framework where one Ny or Matrix application runs on
+each platform. A checkbox should have a single implementation and appearance
+wherever the app runs. Keep `nil.std.ui` available for applications that want
+platform controls. Build the shared Displacer controls directly on NIL's GPU
+canvas. WebView remains a separate, optional browser surface.
 
-- `nil.std.ui` stays as the "native look" toolkit (GTK4, Win32, Android views).
-- A second toolkit, drawn by NIL itself on the GPU canvas the games layer
-  already provides, will carry the [Displacer](https://github.com/exec-software/exec-displacer)
-  controls and themes, so applications look identical everywhere and can be
-  themed. Web components in a webview were considered and rejected: the goal is
-  a native framework.
-- Libraries such as the webview are distributed as `nilbuild` packages.
+## Package strategy
+
+Build reusable pieces as public `exec-nil-framework-*` repositories with
+consistent `nil<name>` imports, a root `nil.package.nildata` and consumer
+tests. Use those packages in applications as the framework grows. Keep
+platform adapters and application-specific behavior in their respective
+projects. [Package conventions and examples](packages.md) describe the
+workflow, including the current Git distribution model and future hosting.
 
 ## Order of work
 
-1. **Packages in `nilbuild`** landed in the framework. The [pinned SDK](../README.md#source-packages)
-   builds projects with source dependencies on all three targets.
-2. **An application canvas in the framework**: generalize the games layer into
-   what a toolkit needs. Windows that redraw only when something changes, text
-   input including the Android on-screen keyboard and input methods, cursors,
-   clipboard and density scaling.
-3. **Displacer for NIL**, written in Matrix on that canvas: theme tokens from
-   Displacer's `spec/`, layout, the core widgets, then the rest of Displacer's
-   porting matrix (`PORTING.md` in that repository). Only drawing primitives
-   are native, so each widget exists once for every platform.
+1. **Source packages and a first control.** [Daypack](packages.md#run-daypack)
+   uses `nildisplacer` and its transitive dependency `nillayout`. The shared
+   checkbox and Clay theme run on the fixed logical canvas from `nil.std.game`.
+2. **Application canvas.** Add redraw on demand, responsive bounds, clipping,
+   density scaling, ordered pointer events with cancellation, cursors,
+   clipboard, text input including Android IME and accessibility integration.
+   The current demo activates on press and redraws continuously.
+3. **Displacer controls.** Expand the Matrix control set with buttons, text
+   fields, scrolling and focus traversal. Test each against the
+   [design specifications](https://github.com/exec-software/exec-displacer/tree/master/spec)
+   and [porting matrix](https://github.com/exec-software/exec-displacer/blob/master/PORTING.md).
+4. **Styling extensions.** Keep theme roles independent from geometry and
+   input. A future optional CSS-style package can translate supported rules
+   into these values, so controls can be themed without a browser.
 
 ## Where things stand
 
@@ -53,39 +60,31 @@ proposal is to attach prebuilt libraries to each GitHub release and include
 checksums in `nil.package.nildata`. This would let applications install the
 libraries without a compiler or running build scripts from a package.
 
-### Webview as the first package
+### Packaged applications
 
-- The message-console example builds from a local `nilwebview` package for
-  the VM and natively. The Linux provider now runs the native example
-  through `nilmobile run`, as described below.
-- The webview repository has an open pull request #1, "Qualify native WebView
-  providers and correct navigation and teardown", which passes real-browser
-  checks on Linux, Windows and both macOS architectures in CI. It has not been
-  merged; that is the owner's decision.
-- After #1: add `nil.package.nildata` to the webview repository (schema
-  `nil.package.v1`, name `nilwebview`, import path `src`, licence MIT), a
-  README section on using it as a package, and a `v1` tag once the owner
-  agrees.
-- The webview has no Android provider. Its Windows provider needs MSVC and the
-  WebView2 SDK, while this project's Windows builds use MinGW.
+Daypack fetched both public repositories from an empty cache and used one
+committed lock for every target. [The regression test](../tests/test_daypack.py)
+checks keyboard and pointer activation, saved selections and restart under
+the interpreter, native Linux and Windows under Wine. It inspects an unsigned
+Android APK for both architectures. Device and hardware rendering checks
+remain open for this application.
 
-### Running the webview on Linux
+### WebView
 
-The Linux provider from WebView PR #1 (`63d3e49`) passed the real browser
-and synthetic checks with framework `58e1b41`. The message-console example
-also built with `nilmobile` from a local Git package, with the example's
-direct path to the WebView source removed. A real WebKitGTK window under
-Xvfb passed the page script check, Unicode and empty messages, navigation
-refusal and clean shutdown. GTK 4.14.5 and WebKitGTK 2.52.6 were used.
-The local package manifest has not been published.
+[Provider PR #1](https://github.com/exec-software/exec-nil-framework-webview/pull/1)
+precedes [package PR #2](https://github.com/exec-software/exec-nil-framework-webview/pull/2).
+The latter includes the former on its feature branch. Its `nilwebview` package
+at `915db28` was fetched over HTTPS with framework `8746213`. An isolated copy
+of the message console built for VM and native without direct source paths.
+The [Linux run](packages.md#webview-on-linux) through `nilmobile` passed the
+page script check, Unicode and empty messages, navigation refusal and clean
+shutdown using WebKitGTK under Xvfb.
 
-Build the separate provider with `-DNILWEBVIEW_BUILD_PROVIDER=ON` and the
-`libgtk-4-dev` and `libwebkitgtk-6.0-dev` development files. For a project
-with the example's assets, run
-`./nilmobile run message-console --target desktop --locked -- --provider "$NILWEBVIEW_PROVIDER" --html assets/index.html`.
-Set `NILWEBVIEW_PROVIDER` to the absolute path of the built provider.
+After review, validate the merged revision before tagging a release. Native
+provider deployment is still separate. There is no Android provider. Windows
+uses MSVC and WebView2 for the provider while mobile uses MinGW for the app.
 
-### Platform parity (done)
+### Platform coverage
 
 Interfaces, games and packaging work on Linux, Windows and Android. See
 [platform support](platform-support.md). Still open:
@@ -105,4 +104,5 @@ These are listed roughly by importance:
    spin boxes, toolbars, status bars, splitters, nested menus, horizontal
    scrolling, drawing inside a window, drag and drop, and notifications. Most
    are meant to come from the Displacer toolkit.
-3. **Theming:** none until the Displacer toolkit exists.
+3. **Theming.** The checkbox supports custom color roles. Shared typography,
+   additional palettes and stylesheet parsing are still open.
