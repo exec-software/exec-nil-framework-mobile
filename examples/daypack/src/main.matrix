@@ -6,7 +6,6 @@ read everything from nil.std.core
 read nil.std.game
 read nil.std.io
 read nil.std.system
-read nil.std.threading
 
 needed of type T receives outcome as Result of T, text returns T begin paragraph
     consider outcome
@@ -48,7 +47,7 @@ main returns override integer begin paragraph
     value game is needed of GameWindow with outcome being (open-game with "Daypack", 440, 568)
     value panel is make-box with 24.0, 124.0, 392.0, 364.0
 
-    repeat while needed of boolean with outcome being (next-frame with game, theme.page)
+    repeat while needed of boolean with outcome being (wait-frame with game, theme.page)
         value quitting is was-key-pressed with game, "escape"
         value tapped is was-pointer-pressed with game
         value space is was-key-pressed with game, "space"
@@ -102,7 +101,6 @@ main returns override integer begin paragraph
         evaluate draw-text-centered with game, hint, 220.0, 518.0, 19.0, theme.muted
         evaluate needed of boolean with outcome being (show-frame with game)
         when quitting then stop repeating end when
-        evaluate sleep-ms with 16
     end repeat
     evaluate needed of boolean with outcome being (close-game with game)
     give 0

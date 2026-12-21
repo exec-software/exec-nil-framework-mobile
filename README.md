@@ -75,8 +75,9 @@ program in the background without another event.
 
 [Daypack](docs/packages.md#run-daypack) is a working example with a committed
 lock. Its packing list uses a shared Displacer checkbox and Clay theme on the
-NIL canvas. The application imports the control and layout packages without
-any platform-specific widget code. Run it with Git and the pinned SDK.
+NIL canvas. It draws once, then waits for input or a repaint using
+`wait-frame`. The same Matrix code handles every target. Run it with Git
+and the pinned SDK.
 
 ```sh
 ./nilmobile run examples/daypack --target desktop --locked
@@ -87,7 +88,7 @@ the same lock and no Git network access, see [local development](docs/packages.m
 The [package guide](docs/packages.md) also covers the manifest format,
 dependency graph and Linux WebView setup.
 
-The pinned SDK includes source packages. If you built an earlier SDK, run
+The pinned SDK includes source packages and `wait-frame`. If you built an earlier SDK, run
 `scripts/update-sdk.sh` to refresh it. Git must be on your `PATH`.
 
 Add a `dependencies` array inside the project object in `nil.project.nildata`.

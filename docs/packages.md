@@ -76,6 +76,11 @@ or click its label, or move focus with Tab or the arrow keys and toggle with
 Space. It saves each change in the application's data directory and restores
 the list at startup. Escape closes the desktop window.
 
+Daypack calls `wait-frame` to draw the first view and wait for input, resize
+or a repaint. It needs no animation timer. If you built the SDK before this
+API was added, run `scripts/update-sdk.sh` to install the pinned revision.
+Animated applications such as Lantern can keep using `next-frame`.
+
 With the [SDK and target tools](../README.md#build-and-run) installed, run
 these commands from the mobile repository.
 

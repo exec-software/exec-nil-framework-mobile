@@ -129,7 +129,7 @@ providers.
   therefore chosen at launch and kept until the program ends. `Suspended` and
   `Resumed` events follow the activity's `onStop` and `onStart`.
 
-## Games
+## Games and application canvases
 
 Games use `nil.std.game`, a framework module of its own. Its shared C++ core
 draws, loads pictures, sounds and fonts, mixes sound and reports errors, so
@@ -143,6 +143,11 @@ add Android:
   has a cutout. The canvas decides between portrait and landscape.
 - **Threads.** The program draws on its own thread and waits for the display
   there. Android's main thread only passes on touches, keys and surface changes.
+- **Frame scheduling.** Games use `next-frame` for continuous animation.
+  Daypack uses `wait-frame` to sleep between interactions. The Android
+  adapter queues a repaint when the surface changes and lets the screen
+  time out while the application waits. Continuous drawing requests that
+  the display stay on.
 - **Leaving.** When the surface goes away, the program gets one last frame in
   which to save, then sleeps, and sound stops. The same process continues when
   the player returns, with its pictures still loaded.

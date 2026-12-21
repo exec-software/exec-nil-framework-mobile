@@ -55,6 +55,11 @@ final class Game {
         main.post(() -> { view = null; HostActivity.refresh(); });
     }
 
+    /** An idle application should respect the user's screen timeout. */
+    static void keepScreenOn(boolean active) {
+        main.post(() -> { if (view != null) view.setKeepScreenOn(active); });
+    }
+
     static void requestClose() { signal(1); }
     static void suspend(boolean hidden) { if (view != null) signal(hidden ? 2 : 3); }
 

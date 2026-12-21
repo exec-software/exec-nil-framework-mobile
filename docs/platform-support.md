@@ -40,6 +40,20 @@ where GTK draws natively instead of through X11. The notes and gallery examples
 were also driven with real key presses and clicks on both. Screen readers,
 high-density screens and Windows on ARM have not been tested.
 
+## Application canvas
+
+[Daypack](packages.md#run-daypack) draws Displacer controls on the same
+canvas as games. Its `wait-frame` loop wakes on input and repaint requests.
+On Android, a changed surface wakes the renderer even if no touch arrives.
+The adapter requests one automatic retry after losing its EGL context.
+Further failures wait for input or another surface change.
+
+The Daypack regression exercised the interpreter, native Linux and Windows
+under Wine with software rendering. It verified keyboard and pointer input,
+a click after a 50% resize, saved selections and restart. Both Android
+architectures built and passed APK inspection. The new canvas behavior,
+including display timeout and EGL recovery, still needs Android device tests.
+
 ## Games
 
 `tests/test_desktop.py` runs the framework's game contract as a native program
@@ -79,18 +93,17 @@ full test suite.
 ## Known gaps
 
 - No sensors or permissions.
-- Games have no gamepads, 3D, custom shaders or streamed music, and cannot show
-  controls or an on-screen keyboard. Canvases are scaled to fit, with black
-  margins; they cannot extend into them.
+- Games have no gamepads, 3D, custom shaders or streamed music. The canvas
+  supports drawn controls but lacks native widgets and an on-screen keyboard.
+  Canvases scale to fit and cannot extend into the black margins.
 - Interface controls are those of `nil.std.ui`: labels, buttons, single-line
   and password entries, text areas, checkboxes, radio buttons, drop-downs,
   lists, sliders, progress bars, separators, images, rows, columns, grids and
   scroll areas, with menus, message and file dialogs, and the clipboard. No
   tabs, tables, nested menus, date pickers, horizontal scrolling or drawing.
-- Everything from text areas on, and games, are in the framework's master but
-  not yet in a release, so `framework-revision.txt` pins a master commit.
-- Programs poll for events, and keep polling in the background until Android
-  suspends them.
+- `framework-revision.txt` pins a development commit for the canvas API.
+- Programs using `nil.std.ui` poll for events and keep polling in the
+  background until Android suspends them.
 - NIL 1.0.0 supports sockets and secure random bytes only in its virtual
   machine, so native Android applications do not have them yet.
 - A program runs once per process. Android may end a process in the background.

@@ -43,8 +43,14 @@ def exercise(command, work, env):
                     # The label of the fourth row, away from the checkbox mark.
                     x("mousemove", "--window", window, "190", "370", "click", "1")
                     expect(11)
+                    # At 1.5x the fifth row is below the original list. A
+                    # delayed tap must wake the canvas and use its new scale.
+                    x("windowsize", "--sync", window, "660", "852")
+                    time.sleep(0.6)
+                    x("mousemove", "--window", window, "285", "678", "click", "1")
+                    expect(27)
                 else:
-                    expect(10)
+                    expect(26)
                 x("key", "Escape")
                 if app.wait(timeout=6):
                     raise AssertionError("Daypack exited with an error")
