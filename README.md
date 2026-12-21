@@ -82,7 +82,12 @@ use Tab and Space. The same Matrix code handles every target.
 
 ```sh
 ./nilmobile run examples/daypack --target desktop --locked
+./nilmobile run examples/daypack --target android --locked --device SERIAL
 ```
+
+Replace `SERIAL` with the test phone or emulator from `adb devices`.
+The [Android checks](CONTRIBUTING.md#android-package-and-touch-checks)
+exercise the locked dependencies, touch input and list recovery after restart.
 
 GitHub hosts the source packages directly. To use sibling checkouts with
 the same lock and no Git network access, see [local development](docs/packages.md#local-development).

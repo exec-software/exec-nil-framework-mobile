@@ -6,6 +6,7 @@ examples with real touch and keyboard input. Needs an unlocked screen and takes 
 about a minute. Device settings are not changed.
 """
 import argparse
+from contextlib import contextmanager
 import importlib.machinery
 import importlib.util
 import json
@@ -37,6 +38,18 @@ class Device:
 
     def install(self, package):
         nilmobile.run(*self.adb, "install", "--user", "current", "-r", package, capture=True)
+
+    @contextmanager
+    def temporary_install(self, package, identifier):
+        """Never replace a user's app. Remove only a successful fresh install."""
+        if self.shell(f"pm list packages -u {identifier}").strip():
+            raise RuntimeError(f"need an unused test application ID ({identifier})")
+        subprocess.run([*self.adb, "install", "-R", "--user", "current", package],
+                       check=True, timeout=90)
+        try:
+            yield
+        finally:
+            subprocess.run([*self.adb, "uninstall", identifier], check=True, timeout=45)
 
     def log(self, since):
         text = nilmobile.run(*self.adb, "logcat", "-d", "-v", "raw", "-T", since, "-s", "nilapp",
@@ -75,22 +88,35 @@ class Device:
         self.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
 
 
-class Canvas:
+class Screen:
+    """Unscaled RGBA pixels from the selected display."""
+
+    def __init__(self, device):
+        raw = subprocess.run([*device.adb, "exec-out", "screencap"],
+                             capture_output=True, check=True, timeout=30).stdout
+        self.width, self.height, fmt = struct.unpack_from("<III", raw)
+        size = self.width * self.height * 4
+        if fmt not in (1, 2) or size == 0 or len(raw) < size + 12:
+            raise ValueError("expected an RGBA or RGBX Android screenshot")
+        self.pixels = memoryview(raw)[-size:]
+
+    def rgb(self, across, down):
+        at = (down * self.width + across) * 4
+        return tuple(self.pixels[at:at + 3])
+
+
+class Canvas(Screen):
     """What is on the screen, read at positions of Lantern's 960 by 540 canvas."""
 
     def __init__(self, device):
-        raw = subprocess.run([*map(str, device.adb), "exec-out", "screencap"], capture_output=True, check=True).stdout
-        self.width, self.height = struct.unpack_from("<II", raw)
-        self.pixels = raw[len(raw) - self.width * self.height * 4:]
+        super().__init__(device)
         self.scale = self.height / 540
 
     def place(self, x, y):
         return round(self.width / 2 + (x - 480) * self.scale), round(y * self.scale)
 
     def color(self, x, y):
-        across, down = self.place(x, y)
-        at = (down * self.width + across) * 4
-        return tuple(self.pixels[at:at + 3])
+        return self.rgb(*self.place(x, y))
 
     def near(self, x, y, wanted):
         return all(abs(one - two) <= 6 for one, two in zip(self.color(x, y), wanted))

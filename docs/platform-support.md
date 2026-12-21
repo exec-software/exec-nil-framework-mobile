@@ -6,7 +6,7 @@ A platform is listed as working only where it was run, with what was run.
 | --- | --- | --- |
 | Linux x86_64 | Console, interface and database programs run natively; checks below pass | Ubuntu, 2026-12-20 |
 | Windows x86_64 | Same checks and results, **under Wine** | Cross-compiled on Linux, 2026-12-20. Not yet run on Windows |
-| Android x86_64 | Console examples equal desktop output; interface checks below pass | Android 16 emulator, 2026-12-20 |
+| Android x86_64 | Console, interface, locked packages and Daypack | Android 16 emulator, 2026-12-20 and 2026-12-21 |
 | Android arm64-v8a | Same results on a physical phone | Samsung phone with Android 17, 2026-12-20. Also the Android 16 emulator's ARM translation |
 | iOS | Not supported | The compiler emits arm64 device and simulator objects; nothing has been linked or run |
 | macOS | On hold | The NIL Framework supports it as a development host |
@@ -58,9 +58,20 @@ The [Win32 test](../tests/test_wait_frame_windows.py) checks that an idle
 window produces no frames and covers repaint, a resize during a press,
 minimize, restore and close under Wine.
 
-Both Android architectures built and passed APK inspection. The new canvas
-behavior, including display timeout and EGL recovery, still needs Android
-device tests.
+Both Android architectures built and passed APK inspection. On 2026-12-21,
+the [Android regression](../tests/test_daypack_android.py) ran on an Android
+16 x86_64 emulator with software rendering. It compared the visible rows
+with the saved list after taps, a drag between rows, Home and return, a
+forced stop and relaunch. Back closed the app. A separate check changed
+density from 420 to 320 dpi and back while Daypack was running. The layout
+changed and touches still reached the correct rows. The screen timed out
+while idle and input worked after wake in the same process.
+
+The [package test](../tests/test_packages.py) also ran a Matrix consumer
+with a transitive Ny dependency on that emulator. It produced the expected
+greeting and exited successfully with both Git repositories unavailable.
+Physical Android hardware and actual EGL context loss remain unverified
+for the responsive canvas.
 
 ## Games
 

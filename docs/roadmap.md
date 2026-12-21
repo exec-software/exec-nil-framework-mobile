@@ -57,7 +57,9 @@ After review, move the pin to the merged revision and rebuild the SDK.
 `tests/test_packages.py --windows --android` ran one Matrix project using
 a Matrix package and a transitive Ny package on Linux and under Wine.
 The same lock produced an unsigned Android APK with arm64-v8a and x86_64
-libraries. The package test has not yet run on an Android device.
+libraries. With `--device SERIAL`, the debug build also ran on the Android 16
+x86_64 emulator using only the locked cache. Both Git repositories had
+already been moved out of reach.
 
 The remaining design question is how to distribute native libraries. One
 proposal is to attach prebuilt libraries to each GitHub release and include
@@ -72,8 +74,12 @@ routes built VM and native targets. [The regression test](../tests/test_daypack.
 checks keyboard activation, drag and focus cancellation, resize during
 capture, wide and narrow layouts, saved selections and restart
 for loose NIL, bundled and native Linux builds and Windows under Wine.
-It inspects an unsigned Android APK for both architectures. Device and
-hardware rendering checks remain open for this application.
+It inspects an unsigned Android APK for both architectures. The
+[Android test](../tests/test_daypack_android.py) passed taps, drag cancellation,
+resume, process restart and Back on an Android 16 x86_64 emulator. Live
+density changes and screen timeout followed by wake also passed there.
+Physical Android hardware, native Windows and hardware graphics checks
+remain open for this application.
 
 ### WebView
 
