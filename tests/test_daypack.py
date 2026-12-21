@@ -9,9 +9,9 @@ import subprocess
 import tempfile
 import time
 import zipfile
+from unittest.mock import patch
 
-
-ROOT = Path(__file__).resolve().parents[1]
+from test_ui import ROOT, nilmobile
 
 
 def exercise(command, work, env):
@@ -76,6 +76,11 @@ def check(root, windows, android):
                        cwd=root, env=env, check=True, timeout=180)
 
     build("desktop")
+    # Exercise the compiler's default embedded interpreter with the same
+    # locked import graph. No loose NIL or SDK lives beside the executable.
+    bundled = root / "standalone" / "daypack"
+    with patch.dict(os.environ, env):
+        nilmobile.Project(project, nilmobile.Toolchain(), locked=True).compile(output=bundled)
     build_dir = project / "build"
     program = build_dir / "desktop/daypack/daypack"
     windows_program = build_dir / "windows/daypack/daypack.exe"
@@ -107,6 +112,8 @@ def check(root, windows, android):
             env["DISPLAY"] = f":{int(pipe.readline())}"
         exercise([sdk / "nilinterpreter", "--no-ai", build_dir / "desktop/daypack.nil"], root, env)
         print("ok   Daypack interpreter keyboard, pointer and restart")
+        exercise([bundled], root, env)
+        print("ok   Daypack bundled keyboard, pointer and restart")
         exercise([program], root, env)
         print("ok   Daypack Linux keyboard, pointer and restart")
         if windows:

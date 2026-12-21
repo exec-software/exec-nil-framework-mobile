@@ -29,8 +29,14 @@ With [local package checkouts](docs/packages.md#local-development), run
 `scripts/local-packages.py python3 -B tests/test_daypack.py --windows --android`.
 Omit the launcher to fetch from GitHub. This test needs Xvfb, xdotool
 and software OpenGL. The two optional flags add Wine and Android
-build tools respectively. It runs the checkbox interaction and restart
+build tools respectively. It runs the checkbox interaction, resize and restart
 checks on private displays and inspects the unsigned APK without a device.
+
+Run `python3 -B tests/test_wait_frame_windows.py` to check idle drawing,
+repaints, resize during a press, minimize, restore and close under Wine.
+It uses the framework probe from `scripts/update-sdk.sh`, the Windows SDK
+runtime, MinGW-w64, Wine, Xvfb with `xvfb-run`, xauth, xdotool, GNU
+`timeout` and software OpenGL. It creates its own temporary Wine prefix.
 
 `tests/test_device.py --device SERIAL` builds, installs and runs the console examples
 on a device or emulator and compares their output with the desktop build.

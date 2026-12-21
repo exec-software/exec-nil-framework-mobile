@@ -69,10 +69,10 @@ libraries without a compiler or running build scripts from a package.
 Daypack resolved identical package trees from GitHub and from local sibling
 checkouts using separate empty caches and the same committed lock. Both
 routes built VM and native targets. [The regression test](../tests/test_daypack.py)
-checks keyboard and pointer activation, resizing, saved selections and restart under
-the interpreter, native Linux and Windows under Wine. It inspects an unsigned
-Android APK for both architectures. Device and hardware rendering checks
-remain open for this application.
+checks keyboard and pointer activation, resizing, saved selections and restart
+for loose NIL, bundled and native Linux builds and Windows under Wine.
+It inspects an unsigned Android APK for both architectures. Device and
+hardware rendering checks remain open for this application.
 
 ### WebView
 

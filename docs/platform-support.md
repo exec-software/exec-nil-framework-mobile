@@ -48,11 +48,16 @@ On Android, a changed surface wakes the renderer even if no touch arrives.
 The adapter requests one automatic retry after losing its EGL context.
 Further failures wait for input or another surface change.
 
-The Daypack regression exercised the interpreter, native Linux and Windows
-under Wine with software rendering. It verified keyboard and pointer input,
-a click after a 50% resize, saved selections and restart. Both Android
-architectures built and passed APK inspection. The new canvas behavior,
-including display timeout and EGL recovery, still needs Android device tests.
+The Daypack regression exercised loose NIL, a bundled executable, native
+Linux and Windows under Wine with software rendering. It verified keyboard
+and pointer input, a click after a 50% resize, saved selections and restart.
+The [Win32 test](../tests/test_wait_frame_windows.py) checks that an idle
+window produces no frames and covers repaint, a resize during a press,
+minimize, restore and close under Wine.
+
+Both Android architectures built and passed APK inspection. The new canvas
+behavior, including display timeout and EGL recovery, still needs Android
+device tests.
 
 ## Games
 
