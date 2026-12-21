@@ -19,6 +19,9 @@ namespace {
 JavaVM *machine;
 jclass host;
 jmethodID open_method, close_method, keep_screen_method;
+#ifdef NIL_GAME_HAS_TEXT_INPUT
+jmethodID text_input_method;
+#endif
 
 // What the main thread hands to the program's thread.
 std::mutex lock;
@@ -141,6 +144,11 @@ public:
 #ifdef NIL_GAME_HAS_DENSITY
   double density() override { return density_; }
 #endif
+#ifdef NIL_GAME_HAS_TEXT_INPUT
+  void text_input(bool enabled) override {
+    if (auto *env = environment()) env->CallStaticVoidMethod(host, text_input_method, jboolean(enabled));
+  }
+#endif
   void present() override {
     if (eglSwapBuffers(display_, surface_)) {
       retried_loss_ = false;
@@ -239,6 +247,10 @@ bool bind_android(JavaVM *vm, JNIEnv *env) {
   open_method = env->GetStaticMethodID(host, "open", "(Ljava/lang/String;Z)V");
   close_method = env->GetStaticMethodID(host, "close", "()V");
   keep_screen_method = env->GetStaticMethodID(host, "keepScreenOn", "(Z)V");
+#ifdef NIL_GAME_HAS_TEXT_INPUT
+  text_input_method = env->GetStaticMethodID(host, "textInput", "(Z)V");
+  if (!text_input_method) return false;
+#endif
   return open_method && close_method && keep_screen_method;
 }
 
@@ -282,6 +294,31 @@ extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_key(JNIEnv *
   if (const char *text = env->GetStringUTFChars(name, nullptr)) { input.name = text; env->ReleaseStringUTFChars(name, text); }
   input.down = down;
   ny::game::push(std::move(input));
+}
+
+// Java has already encoded the commit as standard UTF-8. JNI's modified UTF-8
+// encodes supplementary characters as two surrogate sequences instead.
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_commit(JNIEnv *env, jclass, jbyteArray bytes) {
+#ifdef NIL_GAME_HAS_TEXT_INPUT
+  const auto length = env->GetArrayLength(bytes);
+  if (length == 0 || length > 16384) return; // One runtime text input event.
+  Input input{Input::Kind::text};
+  input.name.resize(static_cast<std::size_t>(length));
+  env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte *>(input.name.data()));
+  if (!env->ExceptionCheck()) ny::game::push(std::move(input));
+#else
+  (void)env; (void)bytes;
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_scroll(JNIEnv *, jclass, jfloat x, jfloat y, jfloat lines) {
+#ifdef NIL_GAME_HAS_TEXT_INPUT
+  Input input{Input::Kind::scroll};
+  input.x = x; input.y = y; input.lines = lines;
+  ny::game::push(std::move(input));
+#else
+  (void)x; (void)y; (void)lines;
+#endif
 }
 
 extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_signal(JNIEnv *, jclass, jint kind) {
