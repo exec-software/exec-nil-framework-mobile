@@ -14,7 +14,7 @@ from unittest.mock import patch
 from test_ui import ROOT, nilmobile
 
 
-def exercise(command, work, env, windows=False, bare=False):
+def exercise(command, work, env, windows=False, bare=False, external_clipboard=False):
     work.mkdir()
     cwd = work
     env = env.copy()
@@ -31,8 +31,23 @@ def exercise(command, work, env, windows=False, bare=False):
         raise RuntimeError("Field Notes tests require xdotool")
 
     def x(*args):
-        return subprocess.check_output([xdotool, *args], text=True, env=env,
-                                       timeout=45 if args[0] == "search" else 10).strip()
+        return subprocess.check_output([xdotool, *args], text=True, env=env, timeout=10).strip()
+
+    def find_window(app):
+        # Wine can destroy a helper window between xdotool listing it and
+        # querying its attributes. Only retry that race during discovery.
+        deadline = time.monotonic() + 45
+        while True:
+            try:
+                output = subprocess.check_output(
+                    [xdotool, "search", "--sync", "--onlyvisible", "--name", "^Field Notes$"],
+                    text=True, env=env, stderr=subprocess.PIPE, timeout=max(0.1, deadline - time.monotonic()))
+                window, = output.splitlines()
+                return window
+            except subprocess.CalledProcessError as failure:
+                if "BadWindow" not in failure.stderr or app.poll() is not None or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
     def key(*names):
         x("key", "--delay", "40", *names)
@@ -47,7 +62,7 @@ def exercise(command, work, env, windows=False, bare=False):
     def launch():
         with subprocess.Popen(command, env=env, cwd=cwd) as app:
             try:
-                window, = x("search", "--sync", "--onlyvisible", "--name", "^Field Notes$").splitlines()
+                window = find_window(app)
                 x("windowfocus", "--sync", window)
                 yield window
                 if app.poll() is not None:
@@ -72,6 +87,17 @@ def exercise(command, work, env, windows=False, bare=False):
             if time.monotonic() >= deadline:
                 raise AssertionError(f"{action}: expected {notes!r}, got {actual!r}")
             time.sleep(0.05)
+
+    draft = work / "draft.txt"
+
+    def expect_draft(content):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if draft.is_file() and draft.read_bytes() == content.encode():
+                return
+            time.sleep(0.05)
+        actual = draft.read_bytes() if draft.is_file() else None
+        raise AssertionError(f"expected draft {content!r}, got {actual!r}")
 
     with launch() as window:
         click(window, 130, 118)
@@ -113,7 +139,6 @@ def exercise(command, work, env, windows=False, bare=False):
 
     # Appending after reopening proves the editor restored the draft, even
     # if the file itself survived without being read. Clear it via the UI.
-    draft = work / "draft.txt"
     if draft.read_bytes() != b"Draft":
         raise AssertionError("closing did not preserve the draft")
     with launch() as window:
@@ -128,6 +153,77 @@ def exercise(command, work, env, windows=False, bare=False):
     if draft.exists() and draft.read_bytes():
         raise AssertionError("deleting the last draft character did not clear the saved draft")
     expect("draft edits left the saved notes alone")
+
+    with launch() as window:
+        click(window, 130, 118)
+        type_text("north trail")
+        if not windows:
+            key("202", "203")  # Two scalars represented by five bytes.
+        suffix = "trail" if windows else "trailé中"
+        expect_draft("north " + suffix)
+        key(*(["shift+Left"] * len(suffix)), "ctrl+x")
+        expect_draft("north ")
+        key("Home", "ctrl+v")
+        expect_draft(suffix + "north ")
+        key("shift+End", "ctrl+c", "Home", "ctrl+v")
+        expect_draft("north " + suffix + "north ")
+        key("ctrl+a")
+        type_text("Short")
+        expect_draft("Short")
+
+        # The bar retains field focus. Releasing on another command cancels.
+        click(window, 78, 570)  # Select all
+        x("mousemove", "--window", window, "186", "570", "mousedown", "1",
+          "mousemove", "--window", window, "294", "570", "mouseup", "1")
+        click(window, 294, 570)  # Copy
+        key("End")
+        click(window, 402, 570)  # Paste
+        expect_draft("ShortShort")
+        x("mousemove", "--window", window, "38", "118", "mousedown", "1",
+          "mousemove", "--window", window, "390", "118", "mouseup", "1")
+        click(window, 186, 570)  # Cut the dragged selection.
+        expect_draft("")
+        click(window, 402, 570)
+        expect_draft("ShortShort")
+        key("ctrl+a", "BackSpace")
+        expect_draft("")
+    expect("editing commands left saved notes alone")
+
+    if external_clipboard:
+        # Previous owner exited with the window. xsel uses the same private
+        # display as the app, never the developer's desktop clipboard.
+        with launch() as window:
+            click(window, 130, 118)
+            type_text("Original")
+            expect_draft("Original")
+            previous = "Original"
+            for index, bad in enumerate((None, b"", b"two\nlines", b"x" * 1025, b"x" * 16385)):
+                key("ctrl+a")
+                if bad is not None:
+                    subprocess.run(["xsel", "-b", "-i"], input=bad, check=True, env=env, timeout=5)
+                key("ctrl+v")
+                time.sleep(0.2)
+                expect_draft(previous)
+                # A rejected paste must also preserve the selection.
+                previous = f"retry{index}"
+                type_text(previous)
+                expect_draft(previous)
+            value = "café 🎨"
+            subprocess.run(["xsel", "-b", "-i"], input=value.encode(), check=True, env=env, timeout=5)
+            key("ctrl+a", "ctrl+v")
+            expect_draft(value)
+            # Select just the emoji so reading the previous owner's data
+            # cannot pass as a successful copy.
+            key("shift+Left", "ctrl+c")
+            deadline = time.monotonic() + 5
+            while subprocess.check_output(["xsel", "-b", "-o"], env=env, timeout=5) != "🎨".encode():
+                if time.monotonic() >= deadline:
+                    raise AssertionError("external reader did not receive the selected UTF-8 bytes")
+                time.sleep(0.05)
+            key("ctrl+a", "BackSpace")
+            expect_draft("")
+        expect("external clipboard left saved notes alone")
+        print("ok   External X11 clipboard, rejected pastes and UTF-8 selection")
 
     # Populate more rows than can fit. Restart separately for keyboard and
     # pointer input so neither path can rely on the other's scroll position.
@@ -192,7 +288,7 @@ def exercise(command, work, env, windows=False, bare=False):
         raise AssertionError("bare bundle wrote into the working directory")
 
 
-def check(root, windows):
+def check(root, windows, external_clipboard=False):
     project = shutil.copytree(ROOT / "examples/fieldnotes", root / "Field Notes project",
                               ignore=shutil.ignore_patterns("build"))
     lock = project / "nil.lock.nildata"
@@ -226,7 +322,7 @@ def check(root, windows):
                        env=env, timeout=10, check=True)
         loose = [sdk / "nilinterpreter", "--no-ai", consumer.build / "desktop/fieldnotes.nil"]
         for name, command in (("interpreter", loose), ("bundled", [bundled]), ("native", [native])):
-            exercise(command, root / name, env, bare=name == "bundled")
+            exercise(command, root / name, env, bare=name == "bundled", external_clipboard=external_clipboard)
             print(f"ok   Field Notes {name} editing, focus traversal, scrolling and restart")
         if windows:
             env.update(WINEPREFIX=str(root / "wine"), WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree=;mshtml=")
@@ -244,6 +340,9 @@ def check(root, windows):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--windows", action="store_true", help="also run in an isolated Wine prefix")
+    parser.add_argument("--xsel", action="store_true", help="test a separate X11 clipboard owner with xsel")
     args = parser.parse_args()
+    if args.xsel and not shutil.which("xsel"):
+        parser.error("--xsel requires xsel on PATH")
     with tempfile.TemporaryDirectory(prefix="nil-fieldnotes-") as folder:
-        check(Path(folder), args.windows)
+        check(Path(folder), args.windows, args.xsel)

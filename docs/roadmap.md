@@ -29,11 +29,13 @@ format. Defer release distribution, binary hosting and registry work.
 2. **Application canvas.** Daypack uses `open-canvas` and `wait-frame` for
    responsive bounds, display scaling and on-demand drawing. Nested clips
    keep each control inside its row. Ordered events carry pointer gestures,
-   wheel motion, keys and committed text, including Android keyboard input.
-   Cursors, clipboard and accessibility integration remain open.
+   wheel motion, modifiers, keyboard previews and committed text. Apps can
+   read or write plain text on explicit clipboard commands. Pointer cursors
+   and per-control accessibility integration remain open.
 3. **Displacer controls.** Daypack uses the shared checkbox. [Field Notes](packages.md#run-field-notes)
-   uses buttons, scrolling, focus traversal and a single-line text field.
-   Selection and visible composition feedback remain open. Check controls against the
+   uses buttons, scrolling, focus traversal, a single-line field with selection
+   and composition previews, and a touch editing toolbar. Next steps include
+   grapheme navigation and a caret within composing text. Check controls against the
    [design specifications](https://github.com/exec-software/exec-displacer/tree/master/spec)
    and [porting matrix](https://github.com/exec-software/exec-displacer/blob/master/PORTING.md).
 4. **Styling extensions.** Keep theme roles independent from geometry and
@@ -50,9 +52,10 @@ format. Defer release distribution, binary hosting and registry work.
 NIL-0032. The framework guide is `docs/tools/packages.md`.
 [Framework PR #53](https://github.com/exec-software/exec-nil-framework/pull/53)
 merged at `8746213`. The framework's `nilbuild.package-contract` covers 28
-cases. This branch builds on [mobile PR #2](https://github.com/exec-software/exec-nil-framework-mobile/pull/2)
-and pins `96895b2` from [framework PR #55](https://github.com/exec-software/exec-nil-framework/pull/55),
-which includes the canvas from [PR #54](https://github.com/exec-software/exec-nil-framework/pull/54).
+cases. This branch builds on [mobile PR #3](https://github.com/exec-software/exec-nil-framework-mobile/pull/3)
+and pins `7fe6044` from [framework PR #56](https://github.com/exec-software/exec-nil-framework/pull/56),
+including the ordered input from [PR #55](https://github.com/exec-software/exec-nil-framework/pull/55)
+and the canvas from [PR #54](https://github.com/exec-software/exec-nil-framework/pull/54).
 After review, move the pin to the merged revision and rebuild the SDK.
 
 `nilmobile` uses the resolved project description for every target.
@@ -83,11 +86,19 @@ density changes and screen timeout followed by wake also passed there.
 Physical Android hardware, native Windows and hardware graphics checks
 remain open for this application.
 
-Field Notes pins `e63a0bd` from [Displacer PR #3](https://github.com/exec-software/exec-nil-framework-displacer/pull/3).
+Field Notes pins `812b724` from [Displacer PR #4](https://github.com/exec-software/exec-nil-framework-displacer/pull/4).
+With an empty package cache, `nilbuild fetch --locked` retrieved Displacer
+and its layout dependency from GitHub over HTTPS. A clean build for both
+targets succeeded with Git transports disabled and left the lock unchanged.
+The locked Displacer consumer passed 148 checks and rendering tests in the
+interpreter and native Linux builds.
+
 The [desktop test](../tests/test_fieldnotes.py) passed for loose NIL, the
 bundled interpreter and native Linux, and for Windows under Wine. Android
-16 x86_64 emulator checks covered the on-screen keyboard, canvas resize and
-committed text. See [platform support](platform-support.md#application-canvas).
+16 x86_64 emulator checks covered the on-screen keyboard, canvas resize,
+selection and clipboard commands. An [instrumentation test](../tests/FieldNotesComposition.java)
+compared composition previews with the saved draft before and after commit.
+See [platform support](platform-support.md#application-canvas).
 After review, pin the merged Displacer revision in Field Notes, regenerate
 its lock and repeat the [desktop and Android checks](../CONTRIBUTING.md).
 

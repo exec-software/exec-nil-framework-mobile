@@ -149,20 +149,27 @@ add Android:
   edges. It can discard excess motion while the program is busy. Focus loss,
   a cancelled touch or suspension abandons the current gesture. Daypack
   remembers which row and pointer began the press and checks both on release.
-- **Ordered events.** Field Notes walks the [canvas input events](https://github.com/exec-software/exec-nil-framework/blob/96895b23e484b553a0ffa73a2004436e00e0e263/docs/standard-library/game.md#text-navigation-and-scrolling)
+- **Ordered events.** Field Notes walks the [canvas input events](https://github.com/exec-software/exec-nil-framework/blob/7fe6044365561f1146af851e85b0020374c4dd31/docs/standard-library/game.md#text-navigation-and-scrolling)
   in arrival order. A tap can change focus before text arrives in the
-  same frame. Key events carry navigation commands and Shift state. Text
-  events carry committed UTF-8. The app routes vertical wheel motion to
+  same frame. Modifier flags reflect Shift, Control and Alt when each event
+  occurred. The app routes vertical wheel motion to
   the viewport under the pointer.
-- **Text entry.** The Matrix field owns its line and caret. A call to
+- **Text entry.** The Matrix field owns its line, selection and caret. A call to
   `set-text-input` enables the Android canvas's `InputConnection` on focus
-  or a fresh tap, and disables it when focus leaves. The connection holds
-  the current composition until the keyboard commits it. Tapping a new
+  or a fresh tap, and disables it when focus leaves. Each `input-preedit`
+  replaces the underlined preview. An empty preview clears it. When the
+  keyboard commits text, `input-text` inserts it into the line. Tapping a new
   target or using a hardware key first finishes pending text. Done sends Enter.
   A physical keyboard uses its own layout and modifiers. On Android 11 and
   later, keyboard insets shrink the surface on the affected edge while
   cutout padding stays symmetric. Field Notes lays out the list again
   using the new canvas dimensions.
+- **Clipboard.** Keyboard shortcuts and toolbar actions share a command
+  handler. Only Paste requests clipboard text. The canvas limits transfers
+  to 16 KiB of UTF-8. The Android provider requires a foreground window and
+  reads text directly, without opening a URI. Cut deletes the selection
+  only after the clipboard accepts it. An unavailable clipboard or a
+  rejected paste leaves the line and selection intact.
 - **Frame scheduling.** Games use `next-frame` for continuous animation.
   Daypack uses `wait-frame` to sleep between interactions. The Android
   adapter queues a repaint when the surface changes and lets the screen

@@ -2,8 +2,8 @@ nildata 1
 object
   packages is an array
     item is an object
-      commit is "e63a0bd194a03c45b3792e13cebcf2ada22aa3d9"
-      digest is "sha256:28b73d845023ab98b8fbe3166f0e9c9cb8b16ee26b75ffa6b9a15f7376f0485c"
+      commit is "812b72441fcd5f676dc0413bce63d19fd7a59919"
+      digest is "sha256:a9b73f909082741f425d7fd0516865dabb7d6c3fde836ede9ea47c192f855cc9"
       git is "https://github.com/exec-software/exec-nil-framework-displacer.git"
       name is "nildisplacer"
     end object

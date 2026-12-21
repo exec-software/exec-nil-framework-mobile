@@ -73,6 +73,8 @@ Notebook begin record
     field editor as TextField
     field save as Button
     field cancel as Button
+    field tools as LayoutBox
+    field pressed-tool as text
     field panel as Viewport
     field entries as array of text
     field editing as number
@@ -111,7 +113,7 @@ open-book returns Notebook begin paragraph
     set save.size to "lg"
     value cancel is make-button with empty, "Cancel"
     set cancel.variant to "ghost"
-    give build Notebook with editor being editor, save being save, cancel being cancel,
+    give build Notebook with editor being editor, save being save, cancel being cancel, tools being empty, pressed-tool being "",
         panel being (make-viewport with empty, 0.0), entries being entries, editing being 0, draft being draft,
         focused being -1, captured being -1, owner being 0, origin being 0.0, last-y being 0.0, dragging being no,
         protect-draft being protect, space-activated being no, status being "", quitting being no
@@ -135,7 +137,9 @@ arrange receives state as Notebook, width as override double, height as override
     value bounds is make-box with margin, top plus 90.0, span, height minus top minus 90.0 minus foot
     when bounds.width does not equal state.panel.bounds.width or bounds.height does not equal state.panel.bounds.height then
         set state.captured to -1
+        set state.pressed-tool to ""
     end when
+    set state.tools to make-box with margin, height minus foot plus 8.0, span, foot minus 16.0
     set state.editor.bounds to make-box with margin, top, span minus 100.0, 48.0
     set state.save.bounds to make-box with width minus margin minus 88.0, top, 88.0, 48.0
     set state.cancel.bounds to make-box with width minus margin minus 88.0, (top minus 44.0) over 2.0, 88.0, 44.0
@@ -144,7 +148,11 @@ end paragraph
 
 !!! Focus 0 edits, 1 saves, 2 and above address rows. Cancel follows the last row.
 focus-on receives game as GameWindow, state as Notebook, target as number returns nothing begin paragraph
-    when state.editor.focused and target does not equal 0 then evaluate set-text-input with game, no end when
+    when state.editor.focused and target does not equal 0 then
+        evaluate field-preedit with state.editor, ""
+        evaluate set-text-input with game, no
+        set state.pressed-tool to ""
+    end when
     set state.focused to target
     set state.editor.focused to target equals 0
     when target equals 0 then evaluate set-text-input with game, yes end when
@@ -220,6 +228,44 @@ activate receives game as GameWindow, state as Notebook, target as number return
     end when
 end paragraph
 
+!!! Both the keyboard and the touch bar use the same edit commands.
+edit-action receives game as GameWindow, state as Notebook, action as text returns nothing begin paragraph
+    when not state.editor.focused or not state.editor.enabled then give nothing end when
+    when action equals "select-all" then
+        evaluate field-select-all with state.editor
+        set state.status to ""
+    otherwise when action equals "paste" then
+        consider read-clipboard with game
+            when Result.Error holding failure then set state.status to "Clipboard text unavailable"
+            when Result.Ok holding content then begin block
+                when content equals "" then
+                    set state.status to "Clipboard is empty"
+                otherwise when field-insert with state.editor, content then
+                    set state.status to ""
+                otherwise
+                    set state.status to "Paste needs a shorter single line"
+                end when
+            end block
+        end consider
+    otherwise when action equals "cut" or action equals "copy" then
+        value selection is field-selection with state.editor
+        when selection equals "" then give nothing end when
+        set state.status to "Clipboard unavailable"
+        consider write-clipboard with game, selection
+            when Result.Error holding failure then give nothing
+            when Result.Ok holding copied then begin block
+                when not copied then give nothing end when
+                when action equals "cut" then
+                    evaluate field-key with state.editor, "delete"
+                    set state.status to "Cut to clipboard"
+                otherwise
+                    set state.status to "Copied"
+                end when
+            end block
+        end consider
+    end when
+end paragraph
+
 handle-key receives game as GameWindow, state as Notebook, name as text, backwards as boolean returns nothing begin paragraph
     value count is the length of state.entries
     when name equals "escape" then
@@ -251,6 +297,8 @@ handle-key receives game as GameWindow, state as Notebook, name as text, backwar
         variable target as number is state.focused minus 1
         when target equals 1 then set target to 0 end when
         evaluate focus-on with game, state, target
+    otherwise when state.editor.focused and backwards then
+        when field-extend with state.editor, name then set state.status to "" end when
     otherwise when state.editor.focused then
         when field-key with state.editor, name then set state.status to "" end when
     end when
@@ -258,6 +306,7 @@ end paragraph
 
 control-at receives state as Notebook, x as override double, y as override double returns number begin paragraph
     when hit-test with state.editor.bounds, x, y then give 0 end when
+    when (edit-bar-hit with state.tools, state.editor, x, y) does not equal "" then give -3 end when
     when (state.editor.content does not equal "") and (hit-test with state.save.bounds, x, y) then give 1 end when
     when state.editing is greater than 0 and (hit-test with state.cancel.bounds, x, y) then give (the length of state.entries) plus 2 end when
     when hit-test with state.panel.bounds, x, y then
@@ -268,17 +317,34 @@ control-at receives state as Notebook, x as override double, y as override doubl
     give -1
 end paragraph
 
-pointer-action receives game as GameWindow, state as Notebook, kind as number, owner as number, x as override double, y as override double returns nothing begin paragraph
+pointer-action receives game as GameWindow, state as Notebook, kind as number, owner as number, x as override double, y as override double, extend-selection as boolean returns nothing begin paragraph
     when kind equals (pointer-cancel with nothing) then
         set state.captured to -1
+        set state.pressed-tool to ""
+        evaluate field-preedit with state.editor, ""
     otherwise when kind equals (pointer-press with nothing) and state.captured equals -1 then
         set state.captured to control-at with state, x, y
         set state.owner to owner
         set state.origin to y
         set state.last-y to y
         set state.dragging to no
+        when state.captured equals 0 then
+            evaluate focus-on with game, state, 0
+            when extend-selection then
+                evaluate extend-caret with game, state.editor, x
+            otherwise
+                evaluate place-caret with game, state.editor, x
+            end when
+        otherwise when state.captured equals -3 then
+            set state.pressed-tool to edit-bar-hit with state.tools, state.editor, x, y
+        end when
     otherwise when state.captured does not equal -1 and state.owner equals owner then
         value target is state.captured
+        when target equals 0 then
+            evaluate extend-caret with game, state.editor, x
+            when kind equals (pointer-release with nothing) then set state.captured to -1 end when
+            give nothing
+        end when
         when target equals -2 or (target is at least 2 and target is less than (the length of state.entries) plus 2) then
             when y is greater than state.origin plus 6.0 or y is less than state.origin minus 6.0 then set state.dragging to yes end when
             when state.dragging then
@@ -288,11 +354,16 @@ pointer-action receives game as GameWindow, state as Notebook, kind as number, o
         end when
         when kind equals (pointer-release with nothing) then
             set state.captured to -1
+            when target equals -3 then
+                value command is state.pressed-tool
+                set state.pressed-tool to ""
+                when command equals (edit-bar-hit with state.tools, state.editor, x, y) then
+                    evaluate edit-action with game, state, command
+                end when
+                give nothing
+            end when
             when state.dragging or target does not equal (control-at with state, x, y) then give nothing end when
-            when target equals 0 then
-                evaluate focus-on with game, state, 0
-                evaluate place-caret with game, state.editor, x
-            otherwise when target equals 1 then
+            when target equals 1 then
                 set state.save.enabled to state.editor.content does not equal ""
                 when button-activated with state.save, x, y, yes, no then evaluate save-note with game, state end when
             otherwise when target is at least 2 then
@@ -310,7 +381,16 @@ dispatch receives game as GameWindow, state as Notebook returns nothing begin pa
         when kind equals (input-key with nothing) then
             value key is input-event-text with game, index
             set state.space-activated to key equals "space" and state.focused is greater than 0
-            evaluate handle-key with game, state, key, (input-event-shift with game, index)
+            when (input-event-control with game, index) and not (input-event-alt with game, index) then
+                when key equals "a" then evaluate edit-action with game, state, "select-all" end when
+                when key equals "x" then evaluate edit-action with game, state, "cut" end when
+                when key equals "c" then evaluate edit-action with game, state, "copy" end when
+                when key equals "v" then evaluate edit-action with game, state, "paste" end when
+            otherwise
+                evaluate handle-key with game, state, key, (input-event-shift with game, index)
+            end when
+        otherwise when kind equals (input-preedit with nothing) then
+            evaluate field-preedit with state.editor, (input-event-text with game, index)
         otherwise when kind equals (input-text with nothing) then
             !!! Space can both activate a control and produce a text commit.
             value committed is input-event-text with game, index
@@ -325,11 +405,12 @@ dispatch receives game as GameWindow, state as Notebook returns nothing begin pa
         otherwise when kind equals (input-scroll with nothing) then
             when hit-test with state.panel.bounds, (input-event-x with game, index), (input-event-y with game, index) then
                 set state.captured to -1
+                set state.pressed-tool to ""
                 evaluate scroll-by with state.panel, (input-event-lines with game, index) times 48.0
             end when
         otherwise
             set state.space-activated to no
-            evaluate pointer-action with game, state, kind, (input-event-id with game, index), (input-event-x with game, index), (input-event-y with game, index)
+            evaluate pointer-action with game, state, kind, (input-event-id with game, index), (input-event-x with game, index), (input-event-y with game, index), (input-event-shift with game, index)
         end when
         when state.editing equals 0 then set state.draft to state.editor.content end when
         when state.quitting then stop repeating end when
@@ -358,7 +439,8 @@ paint-list receives game as GameWindow, state as Notebook, theme as DisplacerThe
         end when
         evaluate draw-text with game, (formatted "#{serial}"), box.x plus 12.0, box.y plus 20.0, 15.0, theme.accent
         evaluate push-clip with game, box.x plus 58.0, box.y, box.width minus 70.0, box.height
-        evaluate draw-text with game, (state.entries at (serial minus 1)), box.x plus 58.0, box.y plus 18.0, 19.0, theme.foreground
+        value summary is field-preview-line with game, (state.entries at (serial minus 1)), 19.0, box.width minus 70.0
+        evaluate draw-text with game, summary, box.x plus 58.0, box.y plus 18.0, 19.0, theme.foreground
         evaluate pop-clip with game
         set row to row plus 1
     end repeat
@@ -407,7 +489,9 @@ paint receives game as GameWindow, state as Notebook, theme as DisplacerTheme, h
     end when
     evaluate draw-text with game, label, area.x, top plus 62.0, 16.0, theme.muted
     evaluate paint-list with game, state, theme
-    when height is at least 400.0 then
+    when state.editor.focused and state.tools.height is at least 44.0 then
+        evaluate draw-edit-bar with game, state.tools, state.editor, state.pressed-tool, theme
+    otherwise when height is at least 400.0 then
         evaluate draw-text-centered with game, "Tap a note to edit", area.x plus area.width over 2.0, height minus 37.0, 16.0, theme.muted
     end when
 end paragraph
