@@ -37,6 +37,15 @@ input, dragging out of a row, losing focus, resizing during capture,
 switching between one and two columns, and restarting with saved selections.
 It also inspects the unsigned APK without a device.
 
+With the same desktop tools and `xmodmap`, run
+`scripts/local-packages.py python3 -B tests/test_fieldnotes.py --windows`.
+It checks the locked interpreter, bundled and native builds on private X
+displays. Omit `--windows` to skip Wine. Tests compare note and draft files
+after keyboard edits, focus changes, scrolling, cancellation and restart.
+They also check that conflicting saves and unsupported drafts preserve
+the original files. Linux uses fixed multibyte key mappings on a private
+display. The Wine test types ASCII.
+
 Run `python3 -B tests/test_wait_frame_windows.py` to check idle drawing,
 repaints, resize during a press, minimize, restore and close under Wine.
 It uses the framework probe from `scripts/update-sdk.sh`, the Windows SDK
@@ -45,13 +54,14 @@ runtime, MinGW-w64, Wine, Xvfb with `xvfb-run`, xauth, xdotool, GNU
 
 ## Android package and touch checks
 
-Choose an unlocked test phone or emulator from `adb devices`. Both commands
+Choose an unlocked test phone or emulator from `adb devices`. These tests
 use the selected screen, refuse to replace an installed test app and remove
-their own debug app on completion. Neither changes display settings.
+their own debug app on completion. They leave display settings alone.
 
 ```sh
 python3 -B tests/test_packages.py --android --device SERIAL
 scripts/local-packages.py python3 -B tests/test_daypack_android.py --device SERIAL
+scripts/local-packages.py python3 -B tests/test_fieldnotes_android.py --device SERIAL
 ```
 
 The first test moves both Git repositories out of reach after the desktop
@@ -60,6 +70,15 @@ cache, verifying the greeting and exit status. The second reads Daypack's
 five portrait rows from the screen and compares them with the saved list.
 It checks tapping, dragging between rows, Home and return, a forced stop,
 relaunch and Back. Dismiss Android's first full-screen hint if it appears.
+
+Run Field Notes in portrait with the on-screen keyboard available even
+when a hardware keyboard is attached. On an x86_64 emulator you can add
+`--abi x86_64` to build just that architecture. The test sends key events,
+checks that Back hides the keyboard and a tap reopens it, then verifies
+the saved notes and draft after a cold restart. To check the keyboard
+itself, [run Field Notes](docs/packages.md#run-field-notes), tap the field,
+type an accented word such as `café` with the on-screen keys and press Done.
+
 The launcher uses [local checkouts](docs/packages.md#local-development).
 Omit it to fetch the locked packages from GitHub.
 

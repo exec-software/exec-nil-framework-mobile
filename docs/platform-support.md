@@ -4,10 +4,10 @@ A platform is listed as working only where it was run, with what was run.
 
 | Platform | State | Evidence |
 | --- | --- | --- |
-| Linux x86_64 | Console, interface and database programs run natively; checks below pass | Ubuntu, 2026-12-20 |
-| Windows x86_64 | Same checks and results, **under Wine** | Cross-compiled on Linux, 2026-12-20. Not yet run on Windows |
-| Android x86_64 | Console, interface, locked packages and Daypack | Android 16 emulator, 2026-12-20 and 2026-12-21 |
-| Android arm64-v8a | Same results on a physical phone | Samsung phone with Android 17, 2026-12-20. Also the Android 16 emulator's ARM translation |
+| Linux x86_64 | Console, interface, database and canvas programs | Ubuntu, 2026-12-20 and 2026-12-21 |
+| Windows x86_64 | Console, interface, database and canvas programs **under Wine** | Cross-compiled on Linux, 2026-12-20 and 2026-12-21. Not yet run on Windows |
+| Android x86_64 | Console, interface, locked packages, Daypack and Field Notes | Android 16 emulator, 2026-12-20 and 2026-12-21 |
+| Android arm64-v8a | Console, native controls and Lantern on a physical phone | Samsung phone with Android 17, 2026-12-20. Also the Android 16 emulator's ARM translation |
 | iOS | Not supported | The compiler emits arm64 device and simulator objects; nothing has been linked or run |
 | macOS | On hold | The NIL Framework supports it as a development host |
 
@@ -67,6 +67,21 @@ density from 420 to 320 dpi and back while Daypack was running. The layout
 changed and touches still reached the correct rows. The screen timed out
 while idle and input worked after wake in the same process.
 
+[Field Notes](packages.md#run-field-notes) ran on 2026-12-21 through the
+Linux interpreter, a bundled executable, native Linux and Windows under
+Wine. The [desktop test](../tests/test_fieldnotes.py) checked caret movement,
+saving and cancelling edits, focus traversal, wheel and drag input, and
+restoring a draft. Linux typed multibyte text. Wine used ASCII input.
+
+On the Android 16 x86_64 emulator (API 36), tapping the Field Notes editor
+opened the on-screen keyboard and resized the canvas. The keyboard entered
+`café` with a long press, and Done saved a note. Back hid the keyboard and
+another tap reopened it. Dragging to the oldest row, cancelling and then
+saving an edit preserved the separate draft. The [device test](../tests/test_fieldnotes_android.py)
+also checked a cold restart and a conflicting new note. The Android runtime
+uses an atomic no-replace rename here because hard links failed in the app's
+data directory. See the [device checks](../CONTRIBUTING.md#android-package-and-touch-checks).
+
 The [package test](../tests/test_packages.py) also ran a Matrix consumer
 with a transitive Ny dependency on that emulator. It produced the expected
 greeting and exited successfully with both Git repositories unavailable.
@@ -112,10 +127,12 @@ full test suite.
 ## Known gaps
 
 - No sensors or permissions.
-- Games have no gamepads, 3D, custom shaders or streamed music. The canvas
-  supports drawn controls but lacks native widgets and an on-screen keyboard.
-  Fixed game canvases scale to fit. Responsive canvases use the full
-  available drawing area.
+- Games have no gamepads, 3D, custom shaders or streamed music. Fixed game
+  canvases scale to fit. Responsive canvases use the full available area.
+- The canvas supports drawn controls and committed text. Selection, clipboard
+  commands, composition previews and screen reader support for individual
+  Displacer controls remain open. The single-line field moves by Unicode
+  scalar, so a visible character can take more than one keystroke to delete.
 - Interface controls are those of `nil.std.ui`: labels, buttons, single-line
   and password entries, text areas, checkboxes, radio buttons, drop-downs,
   lists, sliders, progress bars, separators, images, rows, columns, grids and

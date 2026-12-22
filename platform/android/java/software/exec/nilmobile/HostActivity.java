@@ -217,7 +217,9 @@ public final class HostActivity extends Activity {
             // Equal on opposite sides in a game, so that its canvas stays centered.
             if (Game.showing()) {
                 int across = Math.max(safe.left, safe.right), along = Math.max(safe.top, safe.bottom);
-                safe = Insets.of(across, along, across, along);
+                // Keep only the cutout padding symmetric. A keyboard takes
+                // space on its own edge and resizes the drawable surface.
+                safe = Insets.max(Insets.of(across, along, across, along), insets.getInsets(WindowInsets.Type.ime()));
             }
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
         } else {

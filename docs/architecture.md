@@ -144,11 +144,25 @@ add Android:
   uses all available space, dividing pixels by Android's display density.
   The adapter reports a new density even if the pixel dimensions stay fixed.
 - **Threads.** The program draws on its own thread and waits for the display
-  there. Android's main thread only passes on touches, keys and surface changes.
+  there. Android's main thread passes on input and surface changes.
 - **Pointer input.** The adapter preserves touch IDs and press and release
   edges. It can discard excess motion while the program is busy. Focus loss,
   a cancelled touch or suspension abandons the current gesture. Daypack
   remembers which row and pointer began the press and checks both on release.
+- **Ordered events.** Field Notes walks the [canvas input events](https://github.com/exec-software/exec-nil-framework/blob/96895b23e484b553a0ffa73a2004436e00e0e263/docs/standard-library/game.md#text-navigation-and-scrolling)
+  in arrival order. A tap can change focus before text arrives in the
+  same frame. Key events carry navigation commands and Shift state. Text
+  events carry committed UTF-8. The app routes vertical wheel motion to
+  the viewport under the pointer.
+- **Text entry.** The Matrix field owns its line and caret. A call to
+  `set-text-input` enables the Android canvas's `InputConnection` on focus
+  or a fresh tap, and disables it when focus leaves. The connection holds
+  the current composition until the keyboard commits it. Tapping a new
+  target or using a hardware key first finishes pending text. Done sends Enter.
+  A physical keyboard uses its own layout and modifiers. On Android 11 and
+  later, keyboard insets shrink the surface on the affected edge while
+  cutout padding stays symmetric. Field Notes lays out the list again
+  using the new canvas dimensions.
 - **Frame scheduling.** Games use `next-frame` for continuous animation.
   Daypack uses `wait-frame` to sleep between interactions. The Android
   adapter queues a repaint when the surface changes and lets the screen
@@ -157,7 +171,8 @@ add Android:
 - **Leaving.** When the surface goes away, the program gets one last frame in
   which to save, then sleeps, and sound stops. The same process continues when
   the player returns, with its pictures still loaded.
-- **Back.** It closes the window, like the close button on a computer.
+- **Back.** Android can consume Back to hide its keyboard. When Back reaches
+  the application, it requests that the window close.
 - **Sound.** AAudio plays what the shared mixer produces.
 
 A program uses either `nil.std.ui` or `nil.std.game` for its window, not both.
