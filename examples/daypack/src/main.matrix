@@ -1,0 +1,109 @@
+book daypack
+
+read everything from nildisplacer
+read everything from nillayout
+read everything from nil.std.core
+read nil.std.game
+read nil.std.io
+read nil.std.system
+read nil.std.threading
+
+needed of type T receives outcome as Result of T, text returns T begin paragraph
+    consider outcome
+        when Result.Ok holding found then give found
+        when Result.Error holding failure then evaluate panic with ("Daypack: " plus failure)
+    end consider
+end paragraph
+
+checklist-path returns text begin paragraph
+    consider get-environment-variable with "NIL_DATA_DIRECTORY"
+        when Option.Some holding directory then give combine with directory, "daypack.txt"
+        when Option.None then give "daypack.txt"
+    end consider
+end paragraph
+
+!!! Each item owns one bit. Only accept saved states for the current list.
+load-list receives path as text, count as number returns number begin paragraph
+    when not (exists with path) then give 0 end when
+    consider read-text with path
+        when Result.Error holding failure then give 0
+        when Result.Ok holding content then consider Convert.try-to-i64 with content
+            when Result.Error holding failure then give 0
+            when Result.Ok holding saved then begin block
+                when saved is at least 0 and saved is less than (1 shifted left by count) then give saved end when
+                give 0
+            end block
+        end consider
+    end consider
+end paragraph
+
+main returns override integer begin paragraph
+    value items as array of text is ["Water bottle", "Lunch and snacks", "Rain jacket", "Trail map", "First aid kit"]
+    value count is the length of items
+    value path is checklist-path with nothing
+    variable packed as number is load-list with path, count
+    variable focused as number is 0
+    variable saved as boolean is yes
+    value theme is clay-theme with nothing
+    value game is needed of GameWindow with outcome being (open-game with "Daypack", 440, 568)
+    value panel is make-box with 24.0, 124.0, 392.0, 364.0
+
+    repeat while needed of boolean with outcome being (next-frame with game, theme.page)
+        value quitting is was-key-pressed with game, "escape"
+        value tapped is was-pointer-pressed with game
+        value space is was-key-pressed with game, "space"
+        value x is pointer-x with game
+        value y is pointer-y with game
+        when (was-key-pressed with game, "tab") or (was-key-pressed with game, "down") then
+            set focused to (focused plus 1) remainder count
+        otherwise when was-key-pressed with game, "up" then
+            set focused to (focused plus count minus 1) remainder count
+        end when
+        !!! Route the press to one row before letting any checkbox handle it.
+        when tapped then
+            variable target as number is 0
+            repeat while target is less than count
+                value row is column-cell with panel, target, count, 6.0
+                when hit-test with row, x, y then set focused to target end when
+                set target to target plus 1
+            end repeat
+        end when
+
+        variable done-count as number is 0
+        variable index as number is 0
+        repeat while index is less than count
+            value bounds is column-cell with panel, index, count, 6.0
+            value flag is 1 shifted left by index
+            value checked is (packed bitwise and flag) does not equal 0
+            value control is make-checkbox with bounds, (items at index), checked, (focused equals index), yes
+            when checkbox-pressed with control, x, y, tapped, space then
+                set packed to packed bitwise xor flag
+                set control.checked to not checked
+                consider write-text with path, (formatted "{packed}")
+                    when Result.Ok holding success then set saved to yes
+                    when Result.Error holding failure then set saved to no
+                end consider
+            end when
+            when control.checked then set done-count to done-count plus 1 end when
+            evaluate draw-checkbox with game, control, theme
+            set index to index plus 1
+        end repeat
+
+        evaluate draw-text with game, "Daypack", 24.0, 30.0, 42.0, theme.foreground
+        evaluate draw-text-right with game, formatted "{done-count} of {count} packed", 416.0, 45.0, 19.0, theme.muted
+        evaluate draw-rectangle with game, 24.0, 94.0, 392.0, 4.0, theme.selected
+        when done-count is greater than 0 then
+            value extent is panel.width times (done-count becomes override double) over (count becomes override double)
+            evaluate draw-rectangle with game, panel.x, 94.0, extent, 4.0, theme.accent
+        end when
+        variable hint as text is "Tap a row or use Tab and Space"
+        when done-count equals count then set hint to "All packed. Enjoy your hike!" end when
+        when not saved then set hint to "Could not save this list" end when
+        evaluate draw-text-centered with game, hint, 220.0, 518.0, 19.0, theme.muted
+        evaluate needed of boolean with outcome being (show-frame with game)
+        when quitting then stop repeating end when
+        evaluate sleep-ms with 16
+    end repeat
+    evaluate needed of boolean with outcome being (close-game with game)
+    give 0
+end paragraph

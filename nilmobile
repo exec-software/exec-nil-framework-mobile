@@ -2,8 +2,9 @@
 """Build and run one Ny or Matrix project on Linux, Windows and Android.
 
   nilmobile doctor
-  nilmobile build PROJECT --target desktop|windows|android [--abi ABI ...] [--release]
-  nilmobile run   PROJECT --target desktop|windows|android [--device SERIAL]
+  nilmobile build PROJECT --target desktop|windows|android [--locked] [--abi ABI ...] [--release]
+  nilmobile run   PROJECT --target desktop|windows [--locked] [-- PROGRAM_ARGUMENTS...]
+  nilmobile run   PROJECT --target android [--locked] [--device SERIAL]
 
 "desktop" is this computer. "run --target windows" uses Wine. PROJECT is a
 directory holding nil.project.nildata and nil.mobile.nildata; only Android
@@ -38,11 +39,11 @@ class Failure(Exception):
     pass
 
 
-def run(*command, capture=False, env=None) -> str:
+def run(*command, capture=False, env=None, cwd=None, merge_stderr=True) -> str:
     command = [str(part) for part in command]
-    result = subprocess.run(command, text=True, env=env,
+    result = subprocess.run(command, text=True, env=env, cwd=cwd,
                             stdout=subprocess.PIPE if capture else None,
-                            stderr=subprocess.STDOUT if capture else None)
+                            stderr=subprocess.STDOUT if capture and merge_stderr else None)
     if result.returncode != 0:
         detail = f"\n{result.stdout.strip()}" if capture and result.stdout else ""
         raise Failure(f"{Path(command[0]).name} exited with {result.returncode}{detail}")
@@ -97,25 +98,35 @@ class Toolchain:
 
 
 class Project:
-    def __init__(self, directory: Path, tools: Toolchain) -> None:
+    def __init__(self, directory: Path, tools: Toolchain, *, locked: bool = False) -> None:
         self.root = directory.resolve()
         self.tools = tools
-        self.config = tools.read(self.root / "nil.project.nildata")
+        self.arguments = ["--project", self.root / "nil.project.nildata", "--sdk", tools.nil]
+        if locked:
+            self.arguments.append("--locked")
+        # Only nilbuild knows every transitive import root and its precedence.
+        # A first fetch prints progress to stderr alongside the JSON on stdout.
+        description = run(tools.nil / "nilbuild", "describe", *self.arguments, "--format", "json",
+                          capture=True, merge_stderr=False)
+        try:
+            self.config = json.loads(description)
+        except json.JSONDecodeError as reason:
+            raise Failure(f"invalid project description from nilbuild: {reason}") from None
         self.name = self.config["name"]
-        self.build = self.root / self.config.get("outputDirectory", "build")
+        self.build = Path(self.config["outputDirectory"])
+        if self.config.get("packages") and not locked:
+            # Resolution has written the lock. Checking must not update it.
+            self.arguments.append("--locked")
 
     def check(self) -> None:
-        run(self.tools.nil / "nilbuild", "check", "--project", self.root / "nil.project.nildata",
-            "--sdk", self.tools.nil)
+        run(self.tools.nil / "nilbuild", "check", *self.arguments)
 
     def compile(self, *options, output: Path) -> None:
-        standard = self.tools.nil / "nilstd"
-        includes = [standard / "src" if (standard / "src").is_dir() else standard]
-        includes += [self.root / path for path in self.config.get("includePaths", [])]
         output.parent.mkdir(parents=True, exist_ok=True)
-        run(self.tools.nil / "nilcompiler", *options,
-            *[part for path in includes for part in ("-I", path)],
-            self.root / self.config["entry"], "-o", output)
+        # The compiler searches its working directory first, as it does for check.
+        run(self.tools.nil / "nilcompiler", *options, "--sdk-path", self.tools.nil,
+            *[part for path in self.config["includePaths"] for part in ("-I", path)],
+            self.config["entry"], "-o", output, cwd=self.root)
 
 
 class Icon:
@@ -575,18 +586,25 @@ def main() -> int:
         command = commands.add_parser(name)
         command.add_argument("project", type=Path)
         command.add_argument("--target", choices=("desktop", "windows", "android"), required=True)
+        command.add_argument("--locked", action="store_true",
+                             help="require an up-to-date nil.lock.nildata for package dependencies")
         command.add_argument("--abi", action="append", choices=sorted(TRIPLES))
         if name == "build":
             command.add_argument("--release", action="store_true",
                                  help="leave the APK unsigned and not debuggable")
         else:
             command.add_argument("--device")
-    args = parser.parse_args()
+    arguments = sys.argv[1:]
+    separator = arguments.index("--") if "--" in arguments else len(arguments)
+    args = parser.parse_args(arguments[:separator])
+    if separator < len(arguments) and (args.command != "run" or args.target == "android"):
+        parser.error("program arguments after -- require run --target desktop or windows")
+    program_arguments = arguments[separator + 1:]
     try:
         if args.command == "doctor":
             doctor()
             return 0
-        project = Project(args.project, Toolchain())
+        project = Project(args.project, Toolchain(), locked=args.locked)
         project.check()
         if args.target != "android":
             output = (build_desktop if args.target == "desktop" else build_windows)(project)
@@ -595,7 +613,7 @@ def main() -> int:
                 if None in launcher:
                     raise Failure(f"Wine is not installed; copy {output.parent} to a Windows computer instead")
                 sys.stdout.flush()
-                return subprocess.run([*launcher, output], cwd=output.parent).returncode
+                return subprocess.run([*launcher, output, *program_arguments], cwd=output.parent).returncode
         else:
             if args.command == "run":
                 project.tools.android()

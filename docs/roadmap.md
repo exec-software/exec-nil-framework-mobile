@@ -5,76 +5,88 @@ read it before continuing.
 
 ## Direction
 
-nil-mobile is becoming a native application framework in the spirit of Qt: one
-Ny or Matrix codebase, every platform, without the application caring about UI
-details. That means more than wrapping each platform's own controls:
+The goal is a Qt-style framework where one Ny or Matrix application runs on
+each platform. A checkbox should have a single implementation and appearance
+wherever the app runs. Keep `nil.std.ui` available for applications that want
+platform controls. Build the shared Displacer controls directly on NIL's GPU
+canvas. WebView remains a separate, optional browser surface.
 
-- `nil.std.ui` stays as the "native look" toolkit (GTK4, Win32, Android views).
-- A second toolkit, drawn by NIL itself on the GPU canvas the games layer
-  already provides, will carry the [Displacer](https://github.com/exec-software/exec-displacer)
-  controls and themes, so applications look identical everywhere and can be
-  themed. Web components in a webview were considered and rejected: the goal is
-  a native framework.
-- Libraries such as the webview are distributed as `nilbuild` packages.
+## Package strategy
+
+Develop reusable pieces in `exec-nil-framework-*` repositories with
+consistent `nil<name>` imports, a root `nil.package.nildata` and consumer
+tests. Use those packages in applications as the framework grows. Keep
+platform adapters and application-specific behavior in their respective
+projects. Use [local Git checkouts](packages.md#local-development) during
+development. GitHub already hosts the existing source packages in the same
+format. Defer release distribution, binary hosting and registry work.
 
 ## Order of work
 
-1. **Packages in `nilbuild`** — in review.
-2. **An application canvas in the framework**: generalize the games layer into
-   what a toolkit needs. Windows that redraw only when something changes, text
-   input including the Android on-screen keyboard and input methods, cursors,
-   clipboard and density scaling.
-3. **Displacer for NIL**, written in Matrix on that canvas: theme tokens from
-   Displacer's `spec/`, layout, the core widgets, then the rest of Displacer's
-   porting matrix (`PORTING.md` in that repository). Only drawing primitives
-   are native, so each widget exists once for every platform.
+1. **Source packages and a first control.** [Daypack](packages.md#run-daypack)
+   uses `nildisplacer` and its transitive dependency `nillayout`. The shared
+   checkbox and Clay theme run on the fixed logical canvas from `nil.std.game`.
+2. **Application canvas.** Add redraw on demand, responsive bounds, clipping,
+   density scaling, ordered pointer events with cancellation, cursors,
+   clipboard, text input including Android IME and accessibility integration.
+   The current demo activates on press and redraws continuously.
+3. **Displacer controls.** Expand the Matrix control set with buttons, text
+   fields, scrolling and focus traversal. Test each against the
+   [design specifications](https://github.com/exec-software/exec-displacer/tree/master/spec)
+   and [porting matrix](https://github.com/exec-software/exec-displacer/blob/master/PORTING.md).
+4. **Styling extensions.** Keep theme roles independent from geometry and
+   input. A future optional CSS-style package can translate supported rules
+   into these values, so controls can be themed without a browser.
 
 ## Where things stand
 
-### Framework: source packages (pull request #53, branch `source-packages`)
+### Framework source packages
 
 `nilbuild` resolves Ny and Matrix packages from git. A project lists
 `dependencies` (name, git location, tag or commit), and the lock file
 `nil.lock.nildata` records each commit and a digest of its files. The design is
-NIL-0032; the guide is `docs/tools/packages.md` in the framework. The new
-`nilbuild.package-contract` test passes, covering 28 cases. The full Linux
-CTest passes apart from `nil.darwin-heap-accounting`, which also fails on
-master. When this was written, CI had passed on Linux and the VS Code
-extension, and the macOS and one LLVM job were still running.
+NIL-0032. The framework guide is `docs/tools/packages.md`.
+[Framework PR #53](https://github.com/exec-software/exec-nil-framework/pull/53)
+merged at `8746213`, now pinned in `framework-revision.txt`. The framework's
+`nilbuild.package-contract` covers 28 cases.
 
-Next steps for packages:
+`nilmobile` uses the resolved project description for every target.
+`tests/test_packages.py --windows --android` ran one Matrix project using
+a Matrix package and a transitive Ny package on Linux and under Wine.
+The same lock produced an unsigned Android APK with arm64-v8a and x86_64
+libraries. The package test has not yet run on an Android device.
 
-- Merge #53 after CI. Then move this repository's `framework-revision.txt` to
-  the merge commit.
-- Native artifacts. The proposal is prebuilt libraries attached to each GitHub
-  release, with checksums in `nil.package.nildata`. Installing then never runs
-  a package's build scripts and needs no compiler. This is not decided yet.
+The remaining design question is how to distribute native libraries. One
+proposal is to attach prebuilt libraries to each GitHub release and include
+checksums in `nil.package.nildata`. This would let applications install the
+libraries without a compiler or running build scripts from a package.
 
-### Webview as the first package
+### Packaged applications
 
-- Tested locally: with a `nil.package.nildata` added to
-  `exec-nil-framework-webview` (on a throwaway local clone, not pushed), its
-  message-console example builds through a `dependencies` entry for the VM and
-  natively, and runs up to asking for the browser library.
-- The webview repository has an open pull request #1, "Qualify native WebView
-  providers and correct navigation and teardown", which passes real-browser
-  checks on Linux, Windows and both macOS architectures in CI. It has not been
-  merged; that is the owner's decision.
-- After #1: add `nil.package.nildata` to the webview repository (schema
-  `nil.package.v1`, name `nilwebview`, import path `src`, licence MIT), a
-  README section on using it as a package, and a `v1` tag once the owner
-  agrees.
-- The webview has no Android provider. Its Windows provider needs MSVC and the
-  WebView2 SDK, while this project's Windows builds use MinGW.
+Daypack resolved identical package trees from GitHub and from local sibling
+checkouts using separate empty caches and the same committed lock. Both
+routes built VM and native targets. [The regression test](../tests/test_daypack.py)
+checks keyboard and pointer activation, saved selections and restart under
+the interpreter, native Linux and Windows under Wine. It inspects an unsigned
+Android APK for both architectures. Device and hardware rendering checks
+remain open for this application.
 
-### Running the webview on Linux
+### WebView
 
-The machine used so far now has `libgtk-4-dev` and `libwebkitgtk-6.0-dev`
-(GTK 4.22.4, WebKitGTK 2.52.6). The next step there was to build the Linux
-provider (`-DNILWEBVIEW_BUILD_PROVIDER=ON`) and run the message-console example
-in a real window. On a new Ubuntu machine, install the same two packages first.
+[Provider PR #1](https://github.com/exec-software/exec-nil-framework-webview/pull/1)
+precedes [package PR #2](https://github.com/exec-software/exec-nil-framework-webview/pull/2).
+The latter includes the former on its feature branch. Its `nilwebview` package
+at `915db28` was fetched over HTTPS with framework `8746213`. An isolated copy
+of the message console built for VM and native without direct source paths.
+The [Linux run](packages.md#webview-on-linux) through `nilmobile` passed the
+page script check, Unicode and empty messages, navigation refusal and clean
+shutdown using WebKitGTK under Xvfb.
 
-### Platform parity (done)
+After review, validate the merged revision against a local consumer. Native
+provider deployment is still separate. There is no Android provider. Windows
+uses MSVC and WebView2 for the provider while mobile uses MinGW for the app.
+
+### Platform coverage
 
 Interfaces, games and packaging work on Linux, Windows and Android. See
 [platform support](platform-support.md). Still open:
@@ -94,4 +106,5 @@ These are listed roughly by importance:
    spin boxes, toolbars, status bars, splitters, nested menus, horizontal
    scrolling, drawing inside a window, drag and drop, and notifications. Most
    are meant to come from the Displacer toolkit.
-3. **Theming:** none until the Displacer toolkit exists.
+3. **Theming.** The checkbox supports custom color roles. Shared typography,
+   additional palettes and stylesheet parsing are still open.

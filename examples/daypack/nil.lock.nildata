@@ -1,0 +1,18 @@
+nildata 1
+object
+  packages is an array
+    item is an object
+      commit is "6c159ee23730f6b04efd4c565d351a5e90dc5601"
+      digest is "sha256:0b05c70b67e95ed3498864a6822ca3fd432355936600132294ac210f17107fb9"
+      git is "https://github.com/exec-software/exec-nil-framework-displacer.git"
+      name is "nildisplacer"
+    end object
+    item is an object
+      commit is "d5e7398b882fc7df8923f14294d84109a0122927"
+      digest is "sha256:5aa50abbf2f70da7531060e55066c88f6d228d0fbe3c80e83eebe7aea944197b"
+      git is "https://github.com/exec-software/exec-nil-framework-layout.git"
+      name is "nillayout"
+    end object
+  end array
+  schema is "nil.lock.v1"
+end object

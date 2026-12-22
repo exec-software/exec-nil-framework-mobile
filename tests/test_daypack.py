@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Fetch both locked packages, then exercise Daypack on a private X server."""
+import argparse
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess
+import tempfile
+import time
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def exercise(command, work, env):
+    """Two launches check that a fresh process sees the previous selections."""
+    saved = work / "daypack.txt"
+
+    def x(*args):
+        timeout = 45 if args[0] == "search" else 10
+        return subprocess.check_output(["xdotool", *args], env=env, timeout=timeout, text=True).strip()
+
+    def expect(state):
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            if saved.exists() and saved.read_text() == str(state):
+                return
+            time.sleep(0.05)
+        raise AssertionError(f"expected saved selection {state}")
+
+    for first in (True, False):
+        with subprocess.Popen(command, env=env, cwd=work) as app:
+            try:
+                window, = x("search", "--sync", "--onlyvisible", "--name", "^Daypack$").splitlines()
+                x("windowfocus", "--sync", window)
+                x("key", "space")
+                if first:
+                    expect(1)
+                    x("key", "Tab", "space")
+                    expect(3)
+                    # The label of the fourth row, away from the checkbox mark.
+                    x("mousemove", "--window", window, "190", "370", "click", "1")
+                    expect(11)
+                else:
+                    expect(10)
+                x("key", "Escape")
+                if app.wait(timeout=6):
+                    raise AssertionError("Daypack exited with an error")
+            finally:
+                if app.poll() is None:
+                    app.kill()
+    saved.unlink()
+
+
+def check(root, windows, android):
+    project = root / "Daypack project"
+    shutil.copytree(ROOT / "examples/daypack", project, ignore=shutil.ignore_patterns("build"))
+    lock = project / "nil.lock.nildata"
+    original = lock.read_bytes()
+    env = dict(os.environ, NIL_PACKAGE_CACHE=str(root / "cache"), LIBGL_ALWAYS_SOFTWARE="1",
+               NIL_DATA_DIRECTORY=str(root), ALSA_CONFIG_PATH=str(root / "no-sound.conf"))
+    env.pop("WAYLAND_DISPLAY", None)
+    sdk = Path(env.get("NIL_SDK", ROOT / "sdk")).resolve()
+    env["NIL_SDK"] = str(sdk)
+
+    def build(target, *flags):
+        subprocess.run([ROOT / "nilmobile", "build", project, "--target", target, "--locked", *flags],
+                       cwd=root, env=env, check=True, timeout=180)
+
+    build("desktop")
+    build_dir = project / "build"
+    program = build_dir / "desktop/daypack/daypack"
+    windows_program = build_dir / "windows/daypack/daypack.exe"
+    if windows:
+        build("windows")
+    if android:
+        build("android", "--release")
+        with zipfile.ZipFile(build_dir / "android/daypack-release-unsigned.apk") as apk:
+            if apk.testzip() or "assets/package-licenses.txt" not in apk.namelist():
+                raise AssertionError("bad APK or missing package notices")
+            for abi, machine in (("arm64-v8a", 183), ("x86_64", 62)):
+                with apk.open(f"lib/{abi}/libnilapp.so") as library:
+                    header = library.read(20)
+                    if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != machine:
+                        raise AssertionError(f"wrong Android library for {abi}")
+        print("ok   Daypack APK contains both ABIs and notices")
+    if lock.read_bytes() != original:
+        raise AssertionError("locked build changed the package lock")
+
+    # Only send input on the Xvfb instance created here. Never use the host display.
+    reading, writing = os.pipe()
+    server = subprocess.Popen(["Xvfb", "-displayfd", str(writing), "-screen", "0", "1280x900x24",
+                               "-nolisten", "tcp"], pass_fds=(writing,))
+    os.close(writing)
+    try:
+        with os.fdopen(reading) as pipe:
+            if not select.select([pipe], [], [], 10)[0]:
+                raise TimeoutError("Xvfb did not provide a display number")
+            env["DISPLAY"] = f":{int(pipe.readline())}"
+        exercise([sdk / "nilinterpreter", "--no-ai", build_dir / "desktop/daypack.nil"], root, env)
+        print("ok   Daypack interpreter keyboard, pointer and restart")
+        exercise([program], root, env)
+        print("ok   Daypack Linux keyboard, pointer and restart")
+        if windows:
+            env.update(WINEPREFIX=str(root / "wine"), WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree=;mshtml=",
+                       NIL_DATA_DIRECTORY="Z:" + str(root).replace("/", "\\"))
+            try:
+                exercise(["wine", windows_program], root, env)
+                print("ok   Daypack Windows keyboard, pointer and restart under Wine")
+            finally:
+                subprocess.run(["wineserver", "-k"], env=env, timeout=10, check=False)
+                subprocess.run(["wineserver", "-w"], env=env, timeout=10, check=False)
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--windows", action="store_true", help="also run in an isolated Wine prefix")
+    parser.add_argument("--android", action="store_true", help="also verify the release APK without installing it")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="nil-daypack-") as folder:
+        check(Path(folder), args.windows, args.android)

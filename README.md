@@ -30,7 +30,7 @@ with a platform, build-tools and an NDK. `ANDROID_HOME` defaults to
 Debian and Ubuntu; install it before building the SDK.
 
 ```sh
-scripts/update-sdk.sh     # build the pinned NIL release into sdk/
+scripts/update-sdk.sh     # build the pinned NIL revision into sdk/
 ./nilmobile doctor        # show the tools and device that will be used
 ./nilmobile run examples/hello-matrix --target desktop
 ./nilmobile run examples/notes --target windows     # under Wine
@@ -43,6 +43,12 @@ program with windows it also writes an archive to hand out: a zip for Windows,
 and for Linux a `.tar.gz` whose `install.sh` adds the program to the
 applications menu.
 `examples/hello-ny` is the same program in Ny.
+
+For Linux and Windows runs, put application arguments after `--`. For
+example, `./nilmobile run viewer --target desktop -- --html assets/index.html`
+passes two arguments to the program. It runs from the directory containing
+the executable and its packaged assets. Android launches an activity and
+does not accept command-line arguments.
 
 ## A project
 
@@ -65,11 +71,62 @@ A program keeps its files in the directory named by the environment variable
 when `is-suspend` reports that the window left the screen: Android may end a
 program in the background without another event.
 
+## Source packages
+
+[Daypack](docs/packages.md#run-daypack) is a working example with a committed
+lock. Its packing list uses a shared Displacer checkbox and Clay theme on the
+NIL canvas. The application imports the control and layout packages without
+any platform-specific widget code. Run it with Git and the pinned SDK.
+
+```sh
+./nilmobile run examples/daypack --target desktop --locked
+```
+
+GitHub hosts the source packages directly. To use sibling checkouts with
+the same lock and no Git network access, see [local development](docs/packages.md#local-development).
+The [package guide](docs/packages.md) also covers the manifest format,
+dependency graph and Linux WebView setup.
+
+The pinned SDK includes source packages. If you built an earlier SDK, run
+`scripts/update-sdk.sh` to refresh it. Git must be on your `PATH`.
+
+Add a `dependencies` array inside the project object in `nil.project.nildata`.
+For example, a sibling Git repository named `greet` with a
+[`nil.package.nildata` manifest](https://github.com/exec-software/exec-nil-framework/blob/874621388dc3ea280c11245ae317490b0163c202/docs/tools/packages.md)
+and a `v1` tag can be imported with this entry.
+
+```text
+  dependencies is an array
+    item is an object
+      name is "greet"
+      git is "../greet"
+      tag is "v1"
+    end object
+  end array
+```
+
+Build once to generate `nil.lock.nildata` and commit it with the project.
+Use `--locked` on subsequent builds or runs to refuse a missing or outdated
+lock. The same lock works on every target.
+
+```sh
+./nilmobile build my-app --target desktop
+./nilmobile run my-app --target desktop --locked
+./nilmobile build my-app --target windows --locked
+./nilmobile build my-app --target android --locked
+```
+
+To follow a moved tag deliberately, run
+`sdk/nilbuild fetch --project my-app/nil.project.nildata --update` and review
+the lock changes. Packages supply Ny and Matrix sources. Any native provider
+still needs to be built and deployed for the target platform.
+
 ## Keeping the SDKs current
 
 `scripts/update-sdk.sh --latest` moves the pins in `framework-revision.txt` and
-`sqlite-release.txt` to the newest stable releases and builds them. `--ref master` tries unreleased
-framework work without moving the pin. NIL releases are source releases, so
+`sqlite-release.txt` to the newest stable releases and builds them. A stable
+release may predate features such as source packages in the pinned commit.
+`--ref master` tries unreleased framework work without moving the pin. NIL releases are source releases, so
 the script builds the SDK locally, together with an Android runtime per ABI.
 
 Android tools are not pinned: `nilmobile` uses the newest platform,
