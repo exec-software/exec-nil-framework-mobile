@@ -8,7 +8,7 @@ object
     item is an object
       name is "nildisplacer"
       git is "https://github.com/exec-software/exec-nil-framework-displacer.git"
-      commit is "e63a0bd194a03c45b3792e13cebcf2ada22aa3d9"
+      commit is "812b72441fcd5f676dc0413bce63d19fd7a59919"
     end object
   end array
 end object

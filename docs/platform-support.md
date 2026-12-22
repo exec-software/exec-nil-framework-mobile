@@ -69,16 +69,25 @@ while idle and input worked after wake in the same process.
 
 [Field Notes](packages.md#run-field-notes) ran on 2026-12-21 through the
 Linux interpreter, a bundled executable, native Linux and Windows under
-Wine. The [desktop test](../tests/test_fieldnotes.py) checked caret movement,
-saving and cancelling edits, focus traversal, wheel and drag input, and
-restoring a draft. Linux typed multibyte text. Wine used ASCII input.
+Wine. The [desktop test](../tests/test_fieldnotes.py) checked selection
+with Shift and dragging, clipboard shortcuts and toolbar actions, saving
+and cancelling edits, focus traversal, scrolling and restoring a draft.
+Linux typed multibyte text. Wine used ASCII input. On a private X11 display
+Field Notes exchanged UTF-8 text with `xsel` and preserved the selection
+after missing, empty, multiline and oversized pastes.
 
 On the Android 16 x86_64 emulator (API 36), tapping the Field Notes editor
 opened the on-screen keyboard and resized the canvas. The keyboard entered
 `café` with a long press, and Done saved a note. Back hid the keyboard and
 another tap reopened it. Dragging to the oldest row, cancelling and then
 saving an edit preserved the separate draft. The [device test](../tests/test_fieldnotes_android.py)
-also checked a cold restart and a conflicting new note. The Android runtime
+also checked a cold restart, a conflicting new note, selection and clipboard
+commands. A separate [instrumentation test](../tests/FieldNotesComposition.java)
+sent composing text directly to Android's input connection. It checked
+the underline in a captured frame, verified that replacing and cancelling
+the preview left the draft intact, and confirmed that committing `café`
+and an emoji saved each exactly once. Live input-method testing in other
+languages remains open. The Android runtime
 uses an atomic no-replace rename here because hard links failed in the app's
 data directory. See the [device checks](../CONTRIBUTING.md#android-package-and-touch-checks).
 
@@ -129,9 +138,8 @@ full test suite.
 - No sensors or permissions.
 - Games have no gamepads, 3D, custom shaders or streamed music. Fixed game
   canvases scale to fit. Responsive canvases use the full available area.
-- The canvas supports drawn controls and committed text. Selection, clipboard
-  commands, composition previews and screen reader support for individual
-  Displacer controls remain open. The single-line field moves by Unicode
+- Screen reader support for individual Displacer controls and a separate
+  caret within a composition preview remain open. The single-line field moves by Unicode
   scalar, so a visible character can take more than one keystroke to delete.
 - Interface controls are those of `nil.std.ui`: labels, buttons, single-line
   and password entries, text areas, checkboxes, radio buttons, drop-downs,

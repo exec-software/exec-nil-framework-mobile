@@ -1,5 +1,7 @@
 package software.exec.nilmobile;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
@@ -29,6 +31,8 @@ final class Game {
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static Context context;
     private static Screen view;
+    private static volatile Context clipboardContext;
+    private static final int MAX_TEXT = 16384;
     private static boolean used, landscape;
     private static String title = "";
 
@@ -38,6 +42,7 @@ final class Game {
     private static native void pointer(int id, float x, float y, boolean down, boolean motion);
     private static native void key(String name, boolean down);
     private static native void commit(byte[] utf8);
+    private static native void preedit(byte[] utf8);
     private static native void scroll(float x, float y, float lines);
     /** 0 cancel, 1 close, 2 suspend, 3 resume; see game_platform.cpp. */
     private static native void signal(int kind);
@@ -65,6 +70,7 @@ final class Game {
     /** Called by the program's thread. */
     static void close() {
         main.post(() -> {
+            clipboardContext = null;
             if (view != null && view.editing) view.setEditing(false);
             view = null;
             HostActivity.refresh();
@@ -76,6 +82,44 @@ final class Game {
         main.post(() -> { if (view != null) view.setEditing(enabled); });
     }
 
+    // The program thread calls the system service directly. It never waits
+    // for a UI callback or holds the native input queue's lock while doing so.
+    static boolean writeClipboard(byte[] utf8) {
+        Context owner = clipboardContext;
+        if (owner == null || utf8.length > MAX_TEXT) return false;
+        try {
+            ClipboardManager manager = owner.getSystemService(ClipboardManager.class);
+            if (manager == null || clipboardContext != owner) return false;
+            manager.setPrimaryClip(ClipData.newPlainText("", new String(utf8, StandardCharsets.UTF_8)));
+            return true;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    static byte[] readClipboard() {
+        Context owner = clipboardContext;
+        if (owner == null) return null;
+        try {
+            ClipboardManager manager = owner.getSystemService(ClipboardManager.class);
+            if (manager == null || clipboardContext != owner) return null;
+            ClipData data = manager.getPrimaryClip();
+            if (data == null || data.getItemCount() == 0 || clipboardContext != owner) return null;
+            // Never coerce a URI or intent, which can load unrelated data.
+            return encode(data.getItemAt(0).getText());
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private static byte[] encode(CharSequence value) {
+        if (value == null || value.length() > MAX_TEXT) return null;
+        String text = value.toString();
+        if (!StandardCharsets.UTF_8.newEncoder().canEncode(text)) return null;
+        byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+        return utf8.length <= MAX_TEXT ? utf8 : null;
+    }
+
     /** An idle application should respect the user's screen timeout. */
     static void keepScreenOn(boolean active) {
         main.post(() -> { if (view != null) view.setKeepScreenOn(active); });
@@ -84,24 +128,52 @@ final class Game {
     static void requestClose() { signal(1); }
     static void suspend(boolean hidden) {
         if (view == null) return;
-        if (hidden) view.tracking = false;
+        view.suspended = hidden;
+        view.updateClipboard();
+        if (hidden) {
+            view.disconnectKeyboard();
+            view.tracking = view.control = view.shift = false;
+            view.accent = 0;
+        }
         signal(hidden ? 2 : 3);
+        if (!hidden && view.editing && view.keyboard == null) view.setEditing(true);
     }
 
     /** Returns whether the key belongs to the game. Volume and the like do not. */
     static boolean key(KeyEvent event) {
-        boolean editing = view != null && view.editing;
-        if (editing && event.getAction() == KeyEvent.ACTION_DOWN && !KeyEvent.isModifierKey(event.getKeyCode())) {
+        if (view == null || view.suspended || !view.hasWindowFocus()) return false;
+        boolean editing = view.editing;
+        if (editing && event.getAction() != KeyEvent.ACTION_UP && !KeyEvent.isModifierKey(event.getKeyCode())) {
             view.finishComposition();
         }
         if (event.getAction() == KeyEvent.ACTION_MULTIPLE) {
-            if (!editing || event.getCharacters() == null) return false;
-            commit(event.getCharacters().getBytes(StandardCharsets.UTF_8));
+            if (!editing) return false;
+            byte[] utf8 = encode(event.getCharacters());
+            if (utf8 == null) return false;
+            commit(utf8);
             return true;
         }
         String name = name(event.getKeyCode());
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-        if (name != null && (editing || event.getRepeatCount() == 0)) key(name, down);
+        if (editing) {
+            switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_COPY: if (down) view.shortcut("c"); return true;
+                case KeyEvent.KEYCODE_CUT: if (down) view.shortcut("x"); return true;
+                case KeyEvent.KEYCODE_PASTE: if (down) view.shortcut("v"); return true;
+            }
+        }
+        if (name != null && (editing || event.getRepeatCount() == 0)) {
+            if (name.equals("control")) view.control = down;
+            if (name.equals("shift")) view.shift = down;
+            // An IME can supply modifiers in the key's metadata alone.
+            boolean ctrl = down && event.isCtrlPressed() && !view.control;
+            boolean shift = down && event.isShiftPressed() && !view.shift;
+            if (ctrl) key("control", true);
+            if (shift) key("shift", true);
+            key(name, down);
+            if (shift) key("shift", false);
+            if (ctrl) key("control", false);
+        }
         boolean typed = editing && down && view.type(event);
         return name != null || typed;
     }
@@ -135,6 +207,7 @@ final class Game {
     /** Outlives an activity, as the program does. */
     private static final class Screen extends SurfaceView implements SurfaceHolder.Callback {
         private boolean tracking;
+        private boolean suspended, control, shift;
         private float density;
         private boolean editing;
         private int accent;
@@ -149,12 +222,31 @@ final class Game {
             setContentDescription(title);
         }
 
+        private void updateClipboard() {
+            if (view == this)
+                clipboardContext = !suspended && hasWindowFocus() && density > 0 ? getContext() : null;
+        }
+
+        private void disconnectKeyboard() {
+            if (keyboard != null) keyboard.clearPreview();
+            keyboard = null;
+        }
+
+        // Matrix owns the selection and decides whether to use the clipboard.
+        private void shortcut(String letter) {
+            if (keyboard != null) keyboard.widths.clear();
+            if (!control) key("control", true);
+            key(letter, true);
+            key(letter, false);
+            if (!control) key("control", false);
+        }
+
         private void setEditing(boolean enabled) {
             boolean changed = editing != enabled;
             editing = enabled;
             InputMethodManager ime = getContext().getSystemService(InputMethodManager.class);
             if (!enabled) {
-                keyboard = null;
+                disconnectKeyboard();
                 accent = 0;
                 if (changed && ime != null) {
                     ime.hideSoftInputFromWindow(getWindowToken(), 0);
@@ -162,10 +254,10 @@ final class Game {
                 }
                 return;
             }
-            if (!hasWindowFocus() || !requestFocus() || ime == null) return;
+            if (suspended || !hasWindowFocus() || !requestFocus() || ime == null) return;
             if (changed || keyboard == null) ime.restartInput(this);
             post(() -> {
-                if (view == this && editing && hasWindowFocus() && isFocused()) ime.showSoftInput(this, 0);
+                if (view == this && editing && !suspended && hasWindowFocus() && isFocused()) ime.showSoftInput(this, 0);
             });
         }
 
@@ -183,18 +275,19 @@ final class Game {
         }
 
         @Override public InputConnection onCreateInputConnection(EditorInfo editor) {
-            if (!editing) return null;
+            if (view != this || !editing || suspended) return null;
             editor.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             editor.imeOptions = EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
             editor.initialSelStart = editor.initialSelEnd = 0;
+            disconnectKeyboard();
             keyboard = new Keyboard();
             return keyboard;
         }
 
         /** Hardware keys use their layout and modifiers, independently of the game key names. */
         private boolean type(KeyEvent event) {
-            if (event.isCtrlPressed() || event.isMetaPressed()) return false;
+            if (control || event.isCtrlPressed() || event.isMetaPressed()) return false;
             int value = event.getUnicodeChar();
             if ((value & KeyCharacterMap.COMBINING_ACCENT) != 0) {
                 accent = value & KeyCharacterMap.COMBINING_ACCENT_MASK;
@@ -218,23 +311,50 @@ final class Game {
             // Matrix Backspace removes a scalar. Keep only recent widths,
             // dropping them when a tap or hardware key can move the caret.
             private final ArrayDeque<Integer> widths = new ArrayDeque<>();
+            private boolean preview;
 
             Keyboard() { super(Screen.this, true); }
 
             private boolean active() {
-                return keyboard == this && view == Screen.this && editing && hasWindowFocus() && isFocused();
+                return keyboard == this && view == Screen.this && editing && !suspended && hasWindowFocus() && isFocused();
+            }
+
+            private void clearPreview() {
+                if (preview) preedit(new byte[0]);
+                preview = false;
+            }
+
+            @Override public boolean setComposingText(CharSequence value, int cursor) {
+                if (!active()) return false;
+                byte[] utf8 = encode(value);
+                // The editable represents just this preview. A replacement
+                // must never append another copy of an earlier revision.
+                getEditable().clear();
+                if (utf8 == null || utf8.length == 0) {
+                    clearPreview();
+                    return utf8 != null;
+                }
+                if (!super.setComposingText(value, cursor)) {
+                    clearPreview();
+                    return false;
+                }
+                preedit(utf8);
+                preview = true;
+                return true;
             }
 
             @Override public boolean commitText(CharSequence value, int cursor) {
-                if (!active()) return false;
+                if (!active() || value == null) return false;
+                clearPreview();
                 // Some keyboards commit a newline instead of performing Done.
                 if ("\n".contentEquals(value) || "\r".contentEquals(value) || "\r\n".contentEquals(value)) {
+                    if (value != getEditable() && getEditable().length() != 0 && !finishComposingText()) return false;
                     widths.clear();
                     key("enter", true);
                     key("enter", false);
                 } else if (value.length() != 0) {
-                    byte[] text = value.toString().getBytes(StandardCharsets.UTF_8);
-                    if (text.length > 16384) { getEditable().clear(); return false; }
+                    byte[] text = encode(value);
+                    if (text == null) { getEditable().clear(); return false; }
                     for (int offset = 0; offset < value.length();) {
                         int width = Character.charCount(Character.codePointAt(value, offset));
                         if (widths.size() == 1024) widths.removeFirst();
@@ -252,7 +372,7 @@ final class Game {
             }
 
             @Override public void closeConnection() {
-                if (keyboard == this) keyboard = null;
+                if (keyboard == this) disconnectKeyboard();
                 super.closeConnection();
             }
 
@@ -267,6 +387,20 @@ final class Game {
 
             @Override public boolean performEditorAction(int action) {
                 return finishComposingText() && super.performEditorAction(action);
+            }
+
+            @Override public boolean performContextMenuAction(int action) {
+                String letter;
+                switch (action) {
+                    case android.R.id.selectAll: letter = "a"; break;
+                    case android.R.id.cut: letter = "x"; break;
+                    case android.R.id.copy: letter = "c"; break;
+                    case android.R.id.paste: case android.R.id.pasteAsPlainText: letter = "v"; break;
+                    default: return false;
+                }
+                if (!finishComposingText()) return false;
+                shortcut(letter);
+                return true;
             }
 
             private boolean delete(int before, int after, boolean scalars) {
@@ -293,6 +427,7 @@ final class Game {
         @Override public void surfaceCreated(SurfaceHolder holder) { }
         @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
             density = getResources().getDisplayMetrics().density;
+            updateClipboard();
             surface(holder.getSurface(), density);
         }
         @Override protected void onConfigurationChanged(Configuration config) {
@@ -307,12 +442,23 @@ final class Game {
         @Override public void surfaceDestroyed(SurfaceHolder holder) {
             if (tracking) cancelInput();
             density = 0;
+            updateClipboard();
             surface(null, 0);
         }
-        private void cancelInput() { tracking = false; accent = 0; signal(0); }
+        private void cancelInput() {
+            tracking = control = shift = false;
+            accent = 0;
+            if (keyboard != null && keyboard.preview) {
+                disconnectKeyboard();
+                InputMethodManager ime = getContext().getSystemService(InputMethodManager.class);
+                if (ime != null) ime.restartInput(this);
+            }
+            signal(0);
+        }
         @Override public void onWindowFocusChanged(boolean focused) {
             super.onWindowFocusChanged(focused);
-            if (!focused) { keyboard = null; cancelInput(); }
+            updateClipboard();
+            if (!focused) { disconnectKeyboard(); cancelInput(); }
             else if (editing) setEditing(true);
         }
 

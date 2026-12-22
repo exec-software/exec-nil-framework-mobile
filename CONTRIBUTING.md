@@ -41,7 +41,9 @@ With the same desktop tools and `xmodmap`, run
 `scripts/local-packages.py python3 -B tests/test_fieldnotes.py --windows`.
 It checks the locked interpreter, bundled and native builds on private X
 displays. Omit `--windows` to skip Wine. Tests compare note and draft files
-after keyboard edits, focus changes, scrolling, cancellation and restart.
+after selection, keyboard and toolbar edits, focus changes, scrolling,
+cancellation and restart. Add `--xsel` with `xsel` installed to test
+external clipboard transfers and rejected pastes on the private display.
 They also check that conflicting saves and unsupported drafts preserve
 the original files. Linux uses fixed multibyte key mappings on a private
 display. The Wine test types ASCII.
@@ -78,6 +80,20 @@ checks that Back hides the keyboard and a tap reopens it, then verifies
 the saved notes and draft after a cold restart. To check the keyboard
 itself, [run Field Notes](docs/packages.md#run-field-notes), tap the field,
 type an accented word such as `café` with the on-screen keys and press Done.
+
+On a disposable test emulator, run the extended editing checks with
+
+```sh
+scripts/local-packages.py python3 -B tests/test_fieldnotes_android.py --device SERIAL --abi x86_64 --clipboard --composition
+```
+
+`--clipboard` **replaces the test device's clipboard**. Use a disposable
+device with clipboard sharing turned off. The test calls Android's
+`input keycombination` command. The independent `--composition` option
+installs a temporary instrumentation APK signed with the same debug key
+as the app. It supplies composing text through the input connection,
+checks the underline with PixelCopy, compares saved UTF-8 bytes and
+removes the instrumentation package. It leaves the installed keyboard alone.
 
 The launcher uses [local checkouts](docs/packages.md#local-development).
 Omit it to fetch the locked packages from GitHub.

@@ -12,11 +12,45 @@ import shutil
 import subprocess
 import tempfile
 import time
+import zipfile
 
 from test_ui import ROOT, Device, Screen, nilmobile, wait
 
 
 APP = "software.exec.nilmobile.fieldnotestest"
+PROBE = "software.exec.nilmobile.inputtest"
+
+
+def composition_test(device, tools, work):
+    """Install the input-method fixture separately. The app has no test hooks."""
+    classes, dex = work / "classes", work / "dex"
+    classes.mkdir()
+    dex.mkdir()
+    jar = tools.platform / "android.jar"
+    manifest = work / "AndroidManifest.xml"
+    manifest.write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{PROBE}">
+  <uses-sdk android:minSdkVersion="{tools.min_api}" android:targetSdkVersion="36"/>
+  <application android:allowBackup="false"/>
+  <instrumentation android:name=".FieldNotesComposition" android:targetPackage="{APP}"/>
+</manifest>''')
+    run = nilmobile.run
+    run("javac", "--release", "17", "-classpath", jar, "-d", classes,
+        ROOT / "tests/FieldNotesComposition.java")
+    run(tools.build_tools / "d8", "--release", "--min-api", tools.min_api, "--lib", jar,
+        "--output", dex, *sorted(classes.rglob("*.class")))
+    raw, aligned, signed = work / "raw.apk", work / "aligned.apk", work / "probe.apk"
+    run(tools.build_tools / "aapt2", "link", "--manifest", manifest, "-I", jar, "-o", raw)
+    with zipfile.ZipFile(raw, "a") as apk:
+        apk.write(dex / "classes.dex", "classes.dex", zipfile.ZIP_DEFLATED)
+    run(tools.build_tools / "zipalign", "-f", "4", raw, aligned)
+    run(tools.build_tools / "apksigner", "sign", "--ks", nilmobile.debug_keystore(),
+        "--ks-pass", "pass:android", "--out", signed, aligned)
+    with device.temporary_install(signed, PROBE):
+        output = subprocess.check_output([*device.adb, "shell", "am", "instrument", "-w", "-r",
+                                          PROBE + "/.FieldNotesComposition"], text=True, timeout=60)
+        if "INSTRUMENTATION_RESULT: composition=passed" not in output or "INSTRUMENTATION_CODE: -1" not in output:
+            raise AssertionError("input-method check failed: " + output[-600:])
+        print("ok   Field Notes visible preedit, replacement, cancellation and exact UTF-8 commit")
 
 
 def controls(screen):
@@ -32,7 +66,7 @@ def controls(screen):
         top = bottom
 
 
-def exercise(device):
+def exercise(device, clipboard=False):
     def shell(command):
         return subprocess.check_output([*device.adb, "shell", command], timeout=30, text=True)
 
@@ -91,6 +125,26 @@ def exercise(device):
     expect("draft", "")
     print("ok   Field Notes cold restart, draft recovery and touch Save")
 
+    if clipboard:
+        # Only use a disposable test clipboard. Copy before the first paste
+        # and check exactly what made it through the platform service.
+        send("text North")
+        expect("draft", "North")
+        send("keycombination KEYCODE_CTRL_LEFT KEYCODE_A")
+        send("keycombination KEYCODE_CTRL_LEFT KEYCODE_X")
+        expect("draft", "")
+        send("keycombination KEYCODE_CTRL_LEFT KEYCODE_V")
+        expect("draft", "North")
+        send("keycombination KEYCODE_SHIFT_LEFT KEYCODE_DPAD_LEFT")
+        send("keycombination KEYCODE_CTRL_LEFT KEYCODE_C")
+        send("keyevent KEYCODE_MOVE_HOME")
+        send("keycombination KEYCODE_CTRL_LEFT KEYCODE_V")
+        expect("draft", "hNorth")
+        send("keycombination KEYCODE_CTRL_LEFT KEYCODE_A")
+        send("keyevent KEYCODE_DEL")
+        expect("draft", "")
+        print("ok   Field Notes selection, Cut, Copy and Paste on Android")
+
     # Simulate another writer creating the next note after startup. A stale
     # editor must neither overwrite it nor discard the user's pending text.
     send("text Local")
@@ -108,6 +162,10 @@ def exercise(device):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True)
+    parser.add_argument("--clipboard", action="store_true",
+                        help="replace the test device clipboard and test shortcuts using input keycombination")
+    parser.add_argument("--composition", action="store_true",
+                        help="use a temporary Android instrumentation APK to verify composition pixels and saved bytes")
     parser.add_argument("--abi", choices=sorted(nilmobile.TRIPLES), action="append")
     args = parser.parse_args()
     tools = nilmobile.Toolchain()
@@ -123,7 +181,9 @@ def main():
         project = nilmobile.Project(root, tools, locked=True)
         apk = nilmobile.build_android(project, args.abi or list(nilmobile.TRIPLES), False)
         with device.temporary_install(apk, APP):
-            exercise(device)
+            exercise(device, args.clipboard)
+            if args.composition:
+                composition_test(device, tools, Path(work))
 
 
 if __name__ == "__main__":

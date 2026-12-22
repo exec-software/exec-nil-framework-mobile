@@ -80,11 +80,13 @@ It uses `open-canvas` for density-aware layout and `wait-frame` to sleep
 between interactions. Press and release on the same row to check it, or
 use Tab and Space. The same Matrix code handles every target.
 
-[Field Notes](docs/packages.md#run-field-notes) uses a newer Displacer lock.
-Type a note, press Enter or tap Save, then select a row to edit it. Scroll
-by dragging or using the mouse wheel. Tab and Shift+Tab move focus and
-bring the selected row into view. On Android, tapping the field opens the
-system keyboard. Unsent new notes survive a restart.
+[Field Notes](docs/packages.md#run-field-notes) is a notebook built with
+Displacer. Type a note, press Enter or tap Save, then select a row to edit
+it. Drag across text or hold Shift and use the arrow keys to select it.
+Cut, copy and paste with the editing toolbar or keyboard shortcuts. On
+Android, tap the field to open the system keyboard. Underlined text shows
+what the keyboard is composing. Only committed text goes into the draft,
+which survives a restart.
 
 ```sh
 ./nilmobile run examples/daypack --target desktop --locked
@@ -102,7 +104,7 @@ the same lock and no Git network access, see [local development](docs/packages.m
 The [package guide](docs/packages.md) also covers the manifest format,
 dependency graph and Linux WebView setup.
 
-Field Notes needs the pinned SDK's ordered canvas input API. Run
+Field Notes needs the pinned SDK's clipboard and text composition APIs. Run
 `scripts/update-sdk.sh` if you built an earlier SDK. Git must be on your
 `PATH`.
 

@@ -10,7 +10,7 @@ state, screen composition and platform packaging in the consumer.
 | Package | Source | What it provides |
 | --- | --- | --- |
 | `nillayout` | [exec-nil-framework-layout](https://github.com/exec-software/exec-nil-framework-layout) | Rectangles, insets, rows, columns and hit testing without a window |
-| `nildisplacer` | [exec-nil-framework-displacer](https://github.com/exec-software/exec-nil-framework-displacer) | Clay theme, checkboxes, buttons, single-line fields, scrolling and focus traversal. Depends on `nillayout`. |
+| `nildisplacer` | [exec-nil-framework-displacer](https://github.com/exec-software/exec-nil-framework-displacer) | Clay theme, checkboxes, buttons, single-line fields, editing toolbar, scrolling and focus traversal. Depends on `nillayout`. |
 | `nilwebview` | [exec-nil-framework-webview](https://github.com/exec-software/exec-nil-framework-webview/pull/2) | Matrix browser API, currently in review. Requires a separate native provider. |
 
 ## GitHub as the source host
@@ -117,7 +117,7 @@ is optional and absent from this dependency graph.
 
 [Field Notes](../examples/fieldnotes/src/main.matrix) is a single-screen
 notebook written in Matrix. Its [lock](../examples/fieldnotes/nil.lock.nildata)
-selects the [Displacer input changes](https://github.com/exec-software/exec-nil-framework-displacer/pull/3)
+selects the [Displacer editing controls](https://github.com/exec-software/exec-nil-framework-displacer/pull/4)
 and `nillayout`. Daypack keeps its earlier lock. Rebuild the pinned SDK with
 `scripts/update-sdk.sh` to get the matching canvas input events.
 
@@ -135,12 +135,22 @@ with `scripts/local-packages.py` to use [sibling checkouts](#local-development).
 - Select a row to edit it. Save updates that note in place. Cancel or
   Escape restores the draft you had before opening the row.
 - Drag the list or use the wheel, Page Up or Page Down. Tab and Shift+Tab
-  cycle through enabled controls. The [viewport](https://github.com/exec-software/exec-nil-framework-displacer/blob/e63a0bd194a03c45b3792e13cebcf2ada22aa3d9/docs/viewport.md)
+  cycle through enabled controls. The [viewport](https://github.com/exec-software/exec-nil-framework-displacer/blob/812b72441fcd5f676dc0413bce63d19fd7a59919/docs/viewport.md)
   scrolls to reveal a newly focused row.
-- The [field](https://github.com/exec-software/exec-nil-framework-displacer/blob/e63a0bd194a03c45b3792e13cebcf2ada22aa3d9/docs/field.md)
+- The [field](https://github.com/exec-software/exec-nil-framework-displacer/blob/812b72441fcd5f676dc0413bce63d19fd7a59919/docs/field.md)
   holds one line of up to 1,024 UTF-8 bytes. Left, Right, Backspace and
   Delete work one Unicode scalar at a time. A letter and a separate combining
   mark take two steps. Home and End move to the limits of the line.
+- Drag to select text. Shift+click, Shift+Left, Shift+Right, Shift+Home
+  and Shift+End extend the selection. Use Ctrl+A, Ctrl+X, Ctrl+C and
+  Ctrl+V to select all, cut, copy and paste. These actions also appear
+  below the list while the field has focus and the canvas has room for
+  the toolbar (at least 400 logical units high and 176 across the bar).
+- Only Paste reads the clipboard. Empty, multiline or oversized text
+  leaves the selection intact. Cut removes text only after a successful
+  copy. Input-method previews are underlined and stay out of the draft
+  until committed. Long rows show an ellipsis. Open a row to edit the
+  full line.
 
 Field Notes writes numbered plain text files starting at `note-1.txt` in
 `NIL_DATA_DIRECTORY`. It saves the new-note draft to `draft.txt` as you type.

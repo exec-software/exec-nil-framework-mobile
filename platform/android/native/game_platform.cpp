@@ -22,6 +22,17 @@ jmethodID open_method, close_method, keep_screen_method;
 #ifdef NIL_GAME_HAS_TEXT_INPUT
 jmethodID text_input_method;
 #endif
+#ifdef NIL_GAME_HAS_CLIPBOARD
+jmethodID write_clipboard_method, read_clipboard_method;
+
+// A failed host call must not poison the program thread's next JNI call.
+bool clipboard_error(JNIEnv *env) {
+  if (!env->ExceptionCheck()) return false;
+  env->ExceptionClear();
+  return true;
+}
+#endif
+constexpr std::size_t max_text_bytes = 16384;
 
 // What the main thread hands to the program's thread.
 std::mutex lock;
@@ -35,6 +46,14 @@ void push(Input input, bool motion = false) {
   std::lock_guard<std::mutex> guard(lock);
   // Only movement may be dropped when a program does not read its input.
   if (motion && waiting.size() >= 4096) return;
+#ifdef NIL_GAME_HAS_CLIPBOARD
+  // Consecutive preedits replace each other, but a key, tap or commit
+  // between them must still observe the preview that preceded it.
+  if (input.kind == Input::Kind::preedit && !waiting.empty() && waiting.back().kind == input.kind) {
+    waiting.back() = std::move(input);
+    return;
+  }
+#endif
   waiting.push_back(std::move(input));
   changed.notify_all();
 }
@@ -149,6 +168,38 @@ public:
     if (auto *env = environment()) env->CallStaticVoidMethod(host, text_input_method, jboolean(enabled));
   }
 #endif
+#ifdef NIL_GAME_HAS_CLIPBOARD
+  bool write_clipboard(const std::string &text) override {
+    if (hidden_ || text.size() > max_text_bytes) return false;
+    auto *env = environment();
+    if (!env) return false;
+    auto length = static_cast<jsize>(text.size());
+    auto bytes = env->NewByteArray(length);
+    if (clipboard_error(env) || !bytes) return false;
+    if (length) env->SetByteArrayRegion(bytes, 0, length, reinterpret_cast<const jbyte *>(text.data()));
+    const bool ok = !clipboard_error(env) && env->CallStaticBooleanMethod(host, write_clipboard_method, bytes);
+    env->DeleteLocalRef(bytes);
+    return !clipboard_error(env) && ok;
+  }
+
+  bool read_clipboard(std::string &text) override {
+    text.clear();
+    if (hidden_) return false;
+    auto *env = environment();
+    if (!env) return false;
+    auto bytes = static_cast<jbyteArray>(env->CallStaticObjectMethod(host, read_clipboard_method));
+    if (clipboard_error(env) || !bytes) return false;
+    const auto length = env->GetArrayLength(bytes);
+    bool ok = !clipboard_error(env) && length >= 0 && static_cast<std::size_t>(length) <= max_text_bytes;
+    if (ok && length) {
+      text.resize(static_cast<std::size_t>(length));
+      env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte *>(text.data()));
+      if (clipboard_error(env)) { text.clear(); ok = false; }
+    }
+    env->DeleteLocalRef(bytes);
+    return ok;
+  }
+#endif
   void present() override {
     if (eglSwapBuffers(display_, surface_)) {
       retried_loss_ = false;
@@ -251,6 +302,12 @@ bool bind_android(JavaVM *vm, JNIEnv *env) {
   text_input_method = env->GetStaticMethodID(host, "textInput", "(Z)V");
   if (!text_input_method) return false;
 #endif
+#ifdef NIL_GAME_HAS_CLIPBOARD
+  write_clipboard_method = env->GetStaticMethodID(host, "writeClipboard", "([B)Z");
+  if (!write_clipboard_method) return false;
+  read_clipboard_method = env->GetStaticMethodID(host, "readClipboard", "()[B");
+  if (!read_clipboard_method) return false;
+#endif
   return open_method && close_method && keep_screen_method;
 }
 
@@ -296,16 +353,31 @@ extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_key(JNIEnv *
   ny::game::push(std::move(input));
 }
 
-// Java has already encoded the commit as standard UTF-8. JNI's modified UTF-8
+// Java has already encoded the text as standard UTF-8. JNI's modified UTF-8
 // encodes supplementary characters as two surrogate sequences instead.
+#ifdef NIL_GAME_HAS_TEXT_INPUT
+static void push_text(JNIEnv *env, jbyteArray bytes, Input::Kind kind) {
+  const auto length = env->GetArrayLength(bytes);
+  if (length < 0 || static_cast<std::size_t>(length) > ny::game::max_text_bytes ||
+      (length == 0 && kind == Input::Kind::text)) return;
+  Input input{kind};
+  input.name.resize(static_cast<std::size_t>(length));
+  if (length) env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte *>(input.name.data()));
+  if (!env->ExceptionCheck()) ny::game::push(std::move(input));
+}
+#endif
+
 extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_commit(JNIEnv *env, jclass, jbyteArray bytes) {
 #ifdef NIL_GAME_HAS_TEXT_INPUT
-  const auto length = env->GetArrayLength(bytes);
-  if (length == 0 || length > 16384) return; // One runtime text input event.
-  Input input{Input::Kind::text};
-  input.name.resize(static_cast<std::size_t>(length));
-  env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte *>(input.name.data()));
-  if (!env->ExceptionCheck()) ny::game::push(std::move(input));
+  push_text(env, bytes, Input::Kind::text);
+#else
+  (void)env; (void)bytes;
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_preedit(JNIEnv *env, jclass, jbyteArray bytes) {
+#ifdef NIL_GAME_HAS_CLIPBOARD
+  push_text(env, bytes, Input::Kind::preedit);
 #else
   (void)env; (void)bytes;
 #endif
