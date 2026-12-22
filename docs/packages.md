@@ -76,6 +76,18 @@ or click its label, or move focus with Tab or the arrow keys and toggle with
 Space. It saves each change in the application's data directory and restores
 the list at startup. Escape closes the desktop window.
 
+Daypack calls `open-canvas` and reads the current logical width and height
+after each `wait-frame`. A narrow window shows a single column. A wide panel
+with room for two labels uses two columns, with an unpaired final row spanning
+both. Each checkbox is clipped to its bounds. No animation timer is needed.
+Run `scripts/update-sdk.sh` if your SDK predates this API. Lantern keeps
+its fixed-size `open-game` canvas and continuous `next-frame` loop.
+
+The press selects a row and captures the finger or mouse that pressed it.
+Only a release from that pointer inside the same row toggles the checkbox.
+Dragging to another row, losing focus or changing layout during the gesture
+cancels the activation. The next tap starts a new gesture.
+
 With the [SDK and target tools](../README.md#build-and-run) installed, run
 these commands from the mobile repository.
 
@@ -96,9 +108,10 @@ read everything from nildisplacer
 read everything from nillayout
 ```
 
-Daypack places rows and owns the saved selections. The control package handles
-activation and drawing. It uses logical bounds from the layout package for
-both. WebView is optional and absent from this dependency graph.
+Daypack owns the responsive layout, pointer capture and saved selections.
+It sends a completed tap or Space press to the Displacer checkbox. The
+control uses the same layout bounds for hit testing and drawing. WebView
+is optional and absent from this dependency graph.
 
 ## Add a library
 

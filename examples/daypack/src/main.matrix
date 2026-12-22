@@ -6,7 +6,6 @@ read everything from nil.std.core
 read nil.std.game
 read nil.std.io
 read nil.std.system
-read nil.std.threading
 
 needed of type T receives outcome as Result of T, text returns T begin paragraph
     consider outcome
@@ -37,72 +36,155 @@ load-list receives path as text, count as number returns number begin paragraph
     end consider
 end paragraph
 
+Checklist begin record
+    field packed as number
+    field focused as number
+    field captured as number
+    field owner as number
+end record
+
+!!! Use one column on a phone. When two labels fit side by side, flow
+!!! across each row and let an unpaired item take the whole last row.
+item-box receives panel as LayoutBox, index as number, count as number returns LayoutBox begin paragraph
+    when panel.width is at least 576.0 and panel.width is greater than panel.height then
+        value strip is column-cell with panel, index over 2, (count plus 1) over 2, 6.0
+        when (count remainder 2) equals 1 and index equals (count minus 1) then give strip end when
+        give row-cell with strip, index remainder 2, 2, 6.0
+    end when
+    give column-cell with panel, index, count, 6.0
+end paragraph
+
+item-control receives panel as LayoutBox, items as array of text, state as Checklist, index as number returns Checkbox begin paragraph
+    value bounds is item-box with panel, index, (the length of items)
+    value checked is (state.packed bitwise and (1 shifted left by index)) does not equal 0
+    give make-checkbox with bounds, (items at index), checked, (state.focused equals index), yes
+end paragraph
+
+handle-input receives game as GameWindow, panel as LayoutBox, items as array of text, state as Checklist returns nothing begin paragraph
+    value count is the length of items
+    when (was-key-pressed with game, "tab") or (was-key-pressed with game, "down") then
+        set state.focused to (state.focused plus 1) remainder count
+    otherwise when was-key-pressed with game, "up" then
+        set state.focused to (state.focused plus count minus 1) remainder count
+    end when
+    when was-key-pressed with game, "space" then
+        value focused-control is item-control with panel, items, state, state.focused
+        when checkbox-pressed with focused-control, 0.0, 0.0, no, yes then
+            set state.packed to state.packed bitwise xor (1 shifted left by state.focused)
+        end when
+    end when
+
+    !!! The row that received the press owns this gesture. A second finger
+    !!! cannot steal it, and releasing on a different row activates neither.
+    value events is pointer-event-count with game
+    variable event as number is 0
+    repeat while event is less than events
+        value action is pointer-event-kind with game, event
+        when action equals (pointer-cancel with nothing) then
+            set state.captured to -1
+        otherwise when action equals (pointer-press with nothing) and state.captured is less than 0 then
+            value x is pointer-event-x with game, event
+            value y is pointer-event-y with game, event
+            variable target as number is 0
+            repeat while target is less than count
+                value bounds is item-box with panel, target, count
+                when hit-test with bounds, x, y then
+                    set state.captured to target
+                    set state.owner to pointer-event-id with game, event
+                    set state.focused to target
+                    stop repeating
+                end when
+                set target to target plus 1
+            end repeat
+        otherwise when action equals (pointer-release with nothing) and state.captured is at least 0 then
+            when (pointer-event-id with game, event) equals state.owner then
+                value control is item-control with panel, items, state, state.captured
+                when checkbox-pressed with control, (pointer-event-x with game, event), (pointer-event-y with game, event), yes, no then
+                    set state.packed to state.packed bitwise xor (1 shifted left by state.captured)
+                end when
+                set state.captured to -1
+            end when
+        end when
+        set event to event plus 1
+    end repeat
+end paragraph
+
 main returns override integer begin paragraph
     value items as array of text is ["Water bottle", "Lunch and snacks", "Rain jacket", "Trail map", "First aid kit"]
     value count is the length of items
     value path is checklist-path with nothing
-    variable packed as number is load-list with path, count
-    variable focused as number is 0
+    value state is build Checklist with packed being (load-list with path, count), focused being 0, captured being -1, owner being 0
     variable saved as boolean is yes
     value theme is clay-theme with nothing
-    value game is needed of GameWindow with outcome being (open-game with "Daypack", 440, 568)
-    value panel is make-box with 24.0, 124.0, 392.0, 364.0
+    value game is needed of GameWindow with outcome being (open-canvas with "Daypack", 440, 568)
+    variable previous-width as override double is 0.0
+    variable previous-height as override double is 0.0
 
-    repeat while needed of boolean with outcome being (next-frame with game, theme.page)
+    repeat while needed of boolean with outcome being (wait-frame with game, theme.page)
         value quitting is was-key-pressed with game, "escape"
-        value tapped is was-pointer-pressed with game
-        value space is was-key-pressed with game, "space"
-        value x is pointer-x with game
-        value y is pointer-y with game
-        when (was-key-pressed with game, "tab") or (was-key-pressed with game, "down") then
-            set focused to (focused plus 1) remainder count
-        otherwise when was-key-pressed with game, "up" then
-            set focused to (focused plus count minus 1) remainder count
+        value width is canvas-width with game
+        value height is canvas-height with game
+        when width does not equal previous-width or height does not equal previous-height then
+            set state.captured to -1
+            set previous-width to width
+            set previous-height to height
         end when
-        !!! Route the press to one row before letting any checkbox handle it.
-        when tapped then
-            variable target as number is 0
-            repeat while target is less than count
-                value row is column-cell with panel, target, count, 6.0
-                when hit-test with row, x, y then set focused to target end when
-                set target to target plus 1
-            end repeat
+
+        variable margin as override double is 24.0
+        when width is less than 400.0 then set margin to 16.0 end when
+        when width is greater than 888.0 then set margin to (width minus 840.0) over 2.0 end when
+        variable header as override double is 124.0
+        variable footer as override double is 80.0
+        when height is less than 380.0 then
+            set header to 60.0
+            set footer to 40.0
+        otherwise when height is less than 512.0 then
+            set header to 84.0
+            set footer to 52.0
+        end when
+        value panel is make-box with margin, header, width minus 2.0 times margin, height minus header minus footer
+        value before is state.packed
+        evaluate handle-input with game, panel, items, state
+        when state.packed does not equal before then
+            consider write-text with path, (formatted "{state.packed}")
+                when Result.Ok holding success then set saved to yes
+                when Result.Error holding failure then set saved to no
+            end consider
         end when
 
         variable done-count as number is 0
         variable index as number is 0
+        evaluate push-clip with game, panel.x, panel.y, panel.width, panel.height
         repeat while index is less than count
-            value bounds is column-cell with panel, index, count, 6.0
-            value flag is 1 shifted left by index
-            value checked is (packed bitwise and flag) does not equal 0
-            value control is make-checkbox with bounds, (items at index), checked, (focused equals index), yes
-            when checkbox-pressed with control, x, y, tapped, space then
-                set packed to packed bitwise xor flag
-                set control.checked to not checked
-                consider write-text with path, (formatted "{packed}")
-                    when Result.Ok holding success then set saved to yes
-                    when Result.Error holding failure then set saved to no
-                end consider
-            end when
+            value control is item-control with panel, items, state, index
             when control.checked then set done-count to done-count plus 1 end when
+            value bounds is control.bounds
+            evaluate push-clip with game, bounds.x, bounds.y, bounds.width, bounds.height
             evaluate draw-checkbox with game, control, theme
+            evaluate pop-clip with game
             set index to index plus 1
         end repeat
+        evaluate pop-clip with game
 
-        evaluate draw-text with game, "Daypack", 24.0, 30.0, 42.0, theme.foreground
-        evaluate draw-text-right with game, formatted "{done-count} of {count} packed", 416.0, 45.0, 19.0, theme.muted
-        evaluate draw-rectangle with game, 24.0, 94.0, 392.0, 4.0, theme.selected
+        variable title-size as override double is 42.0
+        when header is less than 124.0 or panel.width is less than 260.0 then set title-size to 30.0 end when
+        variable status as text is formatted "{done-count} of {count} packed"
+        when panel.width is less than 240.0 then set status to formatted "{done-count} / {count}" end when
+        evaluate draw-text with game, "Daypack", margin, header times 0.22, title-size, theme.foreground
+        evaluate draw-text-right with game, status, width minus margin, header times 0.32, 19.0, theme.muted
+        value progress-y is header times 0.75
+        evaluate draw-rectangle with game, margin, progress-y, panel.width, 4.0, theme.selected
         when done-count is greater than 0 then
             value extent is panel.width times (done-count becomes override double) over (count becomes override double)
-            evaluate draw-rectangle with game, panel.x, 94.0, extent, 4.0, theme.accent
+            evaluate draw-rectangle with game, margin, progress-y, extent, 4.0, theme.accent
         end when
         variable hint as text is "Tap a row or use Tab and Space"
+        when panel.width is less than 250.0 then set hint to "Tap a row to toggle" end when
         when done-count equals count then set hint to "All packed. Enjoy your hike!" end when
         when not saved then set hint to "Could not save this list" end when
-        evaluate draw-text-centered with game, hint, 220.0, 518.0, 19.0, theme.muted
+        evaluate draw-text-centered with game, hint, width over 2.0, height minus (footer plus 19.0) over 2.0, 19.0, theme.muted
         evaluate needed of boolean with outcome being (show-frame with game)
         when quitting then stop repeating end when
-        evaluate sleep-ms with 16
     end repeat
     evaluate needed of boolean with outcome being (close-game with game)
     give 0

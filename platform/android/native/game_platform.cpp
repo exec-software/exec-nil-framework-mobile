@@ -18,19 +18,21 @@ namespace ny::game {
 namespace {
 JavaVM *machine;
 jclass host;
-jmethodID open_method, close_method;
+jmethodID open_method, close_method, keep_screen_method;
 
 // What the main thread hands to the program's thread.
 std::mutex lock;
 std::condition_variable changed;
 std::vector<Input> waiting;
 ANativeWindow *offered;
+double offered_density = 1.0;
 std::uint64_t offer; // counts the surfaces handed over
 
-void push(Input input) {
+void push(Input input, bool motion = false) {
   std::lock_guard<std::mutex> guard(lock);
   // Only movement may be dropped when a program does not read its input.
-  if (waiting.size() < 4096 || input.kind != Input::Kind::pointer || !input.down) waiting.push_back(std::move(input));
+  if (motion && waiting.size() >= 4096) return;
+  waiting.push_back(std::move(input));
   changed.notify_all();
 }
 
@@ -78,6 +80,14 @@ public:
   }
 
   void poll(std::vector<Input> &events, bool wait) override {
+    // Only cross to the UI thread when the loop switches modes. A continuous
+    // game can also wait while suspended and will re-enable this on return.
+    if (waiting_for_input_ != wait) {
+      if (auto *env = environment()) {
+        env->CallStaticVoidMethod(host, keep_screen_method, jboolean(!wait));
+        waiting_for_input_ = wait;
+      }
+    }
     {
       std::unique_lock<std::mutex> guard(lock);
       if (wait && waiting.empty()) changed.wait_for(guard, std::chrono::milliseconds(250));
@@ -98,12 +108,16 @@ public:
       std::lock_guard<std::mutex> guard(lock);
       if (seen_ != offer) {
         seen_ = offer; window = offered;
-        if (window) ANativeWindow_acquire(window);
+        if (window) {
+          ANativeWindow_acquire(window);
+          density_ = offered_density;
+        }
         fresh_ = true;
       }
     }
     if (fresh_) {
       fresh_ = false;
+      retried_loss_ = false;
       eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
       drop_surface();
       window_ = window;
@@ -113,18 +127,27 @@ public:
     if (lost_ || !eglMakeCurrent(display_, surface_, surface_, context_)) {
       if (!lost_ && eglGetError() != EGL_CONTEXT_LOST) return false;
       // The driver dropped everything, as some do in the background.
-      eglDestroyContext(display_, context_);
-      lost_ = false;
-      if (!create_context() || !eglMakeCurrent(display_, surface_, surface_, context_)) return false;
+      if (context_ != EGL_NO_CONTEXT) eglDestroyContext(display_, context_);
       recreated = true;
+      // Keep recovery pending if EGL is not ready until a later lifecycle event.
+      lost_ = !create_context() || !eglMakeCurrent(display_, surface_, surface_, context_);
+      if (lost_) { request_recovery(); return false; }
     }
     EGLint wide = 0, high = 0;
     eglQuerySurface(display_, surface_, EGL_WIDTH, &wide); eglQuerySurface(display_, surface_, EGL_HEIGHT, &high);
     width = wide; height = high;
     return true;
   }
+#ifdef NIL_GAME_HAS_DENSITY
+  double density() override { return density_; }
+#endif
   void present() override {
-    if (!eglSwapBuffers(display_, surface_)) lost_ = eglGetError() == EGL_CONTEXT_LOST;
+    if (eglSwapBuffers(display_, surface_)) {
+      retried_loss_ = false;
+      return;
+    }
+    lost_ = eglGetError() == EGL_CONTEXT_LOST;
+    if (lost_) request_recovery();
   }
   void *function(const char *name) override {
     if (auto *found = reinterpret_cast<void *>(eglGetProcAddress(name))) return found;
@@ -137,6 +160,16 @@ public:
   void stop_sound() override { mixer_ = nullptr; close_stream(); }
 
 private:
+  void request_recovery() {
+#ifdef NIL_GAME_HAS_REDRAW
+    // A sleeping canvas needs one more frame to restore a lost context. If
+    // EGL keeps failing, wait for input or a new surface instead of spinning.
+    if (!retried_loss_) {
+      retried_loss_ = true;
+      push({Input::Kind::redraw});
+    }
+#endif
+  }
   bool create_context() {
     const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
     context_ = eglCreateContext(display_, config_, EGL_NO_CONTEXT, version);
@@ -187,8 +220,10 @@ private:
   EGLContext context_ = EGL_NO_CONTEXT;
   EGLSurface surface_ = EGL_NO_SURFACE;
   ANativeWindow *window_ = nullptr;
+  double density_ = 1.0;
   std::uint64_t seen_ = 0;
-  bool fresh_ = false, lost_ = false, hidden_ = false;
+  bool fresh_ = false, lost_ = false, retried_loss_ = false, hidden_ = false;
+  bool waiting_for_input_ = false;
   AAudioStream *stream_ = nullptr;
   Mixer mixer_ = nullptr, active_mixer_ = nullptr;
   void *mix_context_ = nullptr;
@@ -203,7 +238,8 @@ bool bind_android(JavaVM *vm, JNIEnv *env) {
   host = static_cast<jclass>(env->NewGlobalRef(type));
   open_method = env->GetStaticMethodID(host, "open", "(Ljava/lang/String;Z)V");
   close_method = env->GetStaticMethodID(host, "close", "()V");
-  return open_method && close_method;
+  keep_screen_method = env->GetStaticMethodID(host, "keepScreenOn", "(Z)V");
+  return open_method && close_method && keep_screen_method;
 }
 
 bool platform_available() { return host != nullptr; }
@@ -216,20 +252,29 @@ std::unique_ptr<Platform> open_platform(const std::string &title, int width, int
 
 using ny::game::Input;
 
-extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_surface(JNIEnv *env, jclass, jobject surface) {
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_surface(JNIEnv *env, jclass, jobject surface, jfloat density) {
   std::lock_guard<std::mutex> guard(ny::game::lock);
   // The program's thread may still hold the old surface. It is reference
   // counted, so drawing on it until the next frame fails without harm.
   if (ny::game::offered) ANativeWindow_release(ny::game::offered);
   ny::game::offered = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
+  ny::game::offered_density = density > 0 ? density : 1.0;
   ++ny::game::offer;
+#ifdef NIL_GAME_HAS_REDRAW
+  // The renderer might not enter poll() until after this notification. Keep
+  // one wakeup for consecutive surface changes, even on a resize in place.
+  auto &events = ny::game::waiting;
+  if (events.empty() || events.back().kind != Input::Kind::redraw)
+    events.push_back({Input::Kind::redraw});
+#endif
   ny::game::changed.notify_all();
 }
 
-extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_pointer(JNIEnv *, jclass, jint id, jfloat x, jfloat y, jboolean down) {
+extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_pointer(JNIEnv *, jclass, jint id, jfloat x, jfloat y,
+                                                                         jboolean down, jboolean motion) {
   Input input;
   input.kind = Input::Kind::pointer; input.id = id; input.x = x; input.y = y; input.down = down;
-  ny::game::push(std::move(input));
+  ny::game::push(std::move(input), motion);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_software_exec_nilmobile_Game_key(JNIEnv *env, jclass, jstring name, jboolean down) {

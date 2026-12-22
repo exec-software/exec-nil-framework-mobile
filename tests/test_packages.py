@@ -3,13 +3,13 @@
 import argparse
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
+APP = "software.exec.nilmobile.packagetest"
 
 
 def git(folder, *arguments):
@@ -48,7 +48,33 @@ object
     return git(folder, "rev-parse", "HEAD")
 
 
-def exercise(root, windows, android):
+def check_android(serial, apk):
+    from test_ui import Device, nilmobile, wait
+
+    tools = nilmobile.Toolchain()
+    tools.android()
+    device = Device(tools, nilmobile.pick_device(tools, serial))
+    with device.temporary_install(apk, APP):
+        device.start(APP)
+        pid = device.shell(f"pidof {APP}").strip()
+        if not pid.isdecimal():
+            raise AssertionError("the package consumer did not start")
+
+        def output():
+            log = subprocess.check_output([*device.adb, "logcat", "-d", "-v", "raw",
+                                           f"--pid={pid}", "-s", "nilapp"], text=True, timeout=20)
+            if "[exited with " not in log:
+                return None
+            return [line for line in log.splitlines()
+                    if line and not line.startswith(("---------", "s_gl"))]
+
+        lines = wait(output)
+        if lines != ["Hello, packages", "[exited with 0]"]:
+            raise AssertionError(f"unexpected Android package output: {lines}")
+        print("ok   Android ran the locked Matrix and Ny dependencies offline")
+
+
+def exercise(root, windows, android, device=None):
     app, caller, cache = root / "app", root / "caller", root / "cache"
     app.mkdir()
     caller.mkdir()
@@ -72,7 +98,15 @@ object
   entry is "main.matrix"
   outputDirectory is "app build"
 ''' + dependency("greet", "../greet") + "end object\n")
-    shutil.copy(ROOT / "examples/hello-matrix/nil.mobile.nildata", app)
+    (app / "nil.mobile.nildata").write_text(f'''nildata 1
+object
+  schema is "nil.mobile.v1"
+  identifier is "{APP}"
+  label is "Package test"
+  versionCode is 1
+  versionName is "0.1.0"
+end object
+''')
     (app / "main.matrix").write_text("""book consumer
 read everything from greet
 read arg_count, arg from nil.std.system
@@ -126,6 +160,9 @@ end paragraph
                     header = library.read(20)
                     assert header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:20], "little") == machine
         print("ok   Android release APK has both native libraries")
+    if device:
+        built = mobile("build", "--locked", target="android")
+        check_android(device, Path(built.stdout.splitlines()[-1]))
     # Project-local modules still take precedence over packages.
     (app / "words.ny").write_text(words.replace("packages", "project"))
     assert mobile("run", "--locked").stdout.endswith("Hello, project\n")
@@ -142,6 +179,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--windows", action="store_true", help="also run through Wine")
     parser.add_argument("--android", action="store_true", help="also check both ABIs in a release APK")
+    parser.add_argument("--device", help="also run a separate debug app on this Android serial")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="nil mobile packages ") as folder:
-        exercise(Path(folder), args.windows, args.android)
+        exercise(Path(folder), args.windows, args.android, args.device)

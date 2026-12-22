@@ -25,13 +25,16 @@ format. Defer release distribution, binary hosting and registry work.
 
 1. **Source packages and a first control.** [Daypack](packages.md#run-daypack)
    uses `nildisplacer` and its transitive dependency `nillayout`. The shared
-   checkbox and Clay theme run on the fixed logical canvas from `nil.std.game`.
-2. **Application canvas.** Add redraw on demand, responsive bounds, clipping,
-   density scaling, ordered pointer events with cancellation, cursors,
-   clipboard, text input including Android IME and accessibility integration.
-   The current demo activates on press and redraws continuously.
-3. **Displacer controls.** Expand the Matrix control set with buttons, text
-   fields, scrolling and focus traversal. Test each against the
+   checkbox and Clay theme draw on the shared `nil.std.game` canvas.
+2. **Application canvas.** Daypack uses `open-canvas` and `wait-frame` for
+   responsive bounds, display scaling and on-demand drawing. Nested clips
+   keep each control inside its row. Ordered pointer events let one row
+   capture a gesture until release or cancellation. Cursors, clipboard,
+   text input including Android IME and accessibility integration remain open.
+3. **Displacer controls.** The shared checkbox is in Daypack.
+   [Text buttons](https://github.com/exec-software/exec-nil-framework-displacer/pull/2)
+   are in review. Next come scrolling, focus traversal and text fields
+   with platform input methods. Test each against the
    [design specifications](https://github.com/exec-software/exec-displacer/tree/master/spec)
    and [porting matrix](https://github.com/exec-software/exec-displacer/blob/master/PORTING.md).
 4. **Styling extensions.** Keep theme roles independent from geometry and
@@ -47,14 +50,18 @@ format. Defer release distribution, binary hosting and registry work.
 `nil.lock.nildata` records each commit and a digest of its files. The design is
 NIL-0032. The framework guide is `docs/tools/packages.md`.
 [Framework PR #53](https://github.com/exec-software/exec-nil-framework/pull/53)
-merged at `8746213`, now pinned in `framework-revision.txt`. The framework's
-`nilbuild.package-contract` covers 28 cases.
+merged at `8746213`. The framework's `nilbuild.package-contract` covers 28
+cases. This branch pins the canvas implementation from
+[framework PR #54](https://github.com/exec-software/exec-nil-framework/pull/54).
+After review, move the pin to the merged revision and rebuild the SDK.
 
 `nilmobile` uses the resolved project description for every target.
 `tests/test_packages.py --windows --android` ran one Matrix project using
 a Matrix package and a transitive Ny package on Linux and under Wine.
 The same lock produced an unsigned Android APK with arm64-v8a and x86_64
-libraries. The package test has not yet run on an Android device.
+libraries. With `--device SERIAL`, the debug build also ran on the Android 16
+x86_64 emulator using only the locked cache. Both Git repositories had
+already been moved out of reach.
 
 The remaining design question is how to distribute native libraries. One
 proposal is to attach prebuilt libraries to each GitHub release and include
@@ -66,10 +73,28 @@ libraries without a compiler or running build scripts from a package.
 Daypack resolved identical package trees from GitHub and from local sibling
 checkouts using separate empty caches and the same committed lock. Both
 routes built VM and native targets. [The regression test](../tests/test_daypack.py)
-checks keyboard and pointer activation, saved selections and restart under
-the interpreter, native Linux and Windows under Wine. It inspects an unsigned
-Android APK for both architectures. Device and hardware rendering checks
+checks keyboard activation, drag and focus cancellation, resize during
+capture, wide and narrow layouts, saved selections and restart
+for loose NIL, bundled and native Linux builds and Windows under Wine.
+It inspects an unsigned Android APK for both architectures. The
+[Android test](../tests/test_daypack_android.py) passed taps, drag cancellation,
+resume, process restart and Back on an Android 16 x86_64 emulator. Live
+density changes and screen timeout followed by wake also passed there.
+Physical Android hardware, native Windows and hardware graphics checks
 remain open for this application.
+
+### Displacer buttons
+
+The [button guide](https://github.com/exec-software/exec-nil-framework-displacer/blob/634b50c9d7f3570333f8f2f2214f9f98dda96440/docs/button.md)
+describes the six text variants, four sizes, focus ring, loading indicator
+and release behavior. The locked package consumer and software-rendered
+pixel tests passed in the interpreter and native Linux builds. The display
+fixture also compiled for Windows and both Android architectures. An
+isolated Daypack copy passed the same interaction checks with the new
+package. Its committed lock still selects the original checkbox package.
+
+After review, switch Daypack to the merged Displacer commit, regenerate the
+lock and exercise a real button action with both keyboard and touch.
 
 ### WebView
 

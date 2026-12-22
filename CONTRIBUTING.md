@@ -29,8 +29,41 @@ With [local package checkouts](docs/packages.md#local-development), run
 `scripts/local-packages.py python3 -B tests/test_daypack.py --windows --android`.
 Omit the launcher to fetch from GitHub. This test needs Xvfb, xdotool
 and software OpenGL. The two optional flags add Wine and Android
-build tools respectively. It runs the checkbox interaction and restart
-checks on private displays and inspects the unsigned APK without a device.
+build tools respectively. On private displays it checks loose NIL, the
+bundled interpreter and native programs. The bundled check copies only
+the executable into a fresh directory and runs it without the SDK, package
+cache settings or any other programs on its search path. Cases cover click and keyboard
+input, dragging out of a row, losing focus, resizing during capture,
+switching between one and two columns, and restarting with saved selections.
+It also inspects the unsigned APK without a device.
+
+Run `python3 -B tests/test_wait_frame_windows.py` to check idle drawing,
+repaints, resize during a press, minimize, restore and close under Wine.
+It uses the framework probe from `scripts/update-sdk.sh`, the Windows SDK
+runtime, MinGW-w64, Wine, Xvfb with `xvfb-run`, xauth, xdotool, GNU
+`timeout` and software OpenGL. It creates its own temporary Wine prefix.
+
+## Android package and touch checks
+
+Choose an unlocked test phone or emulator from `adb devices`. Both commands
+use the selected screen, refuse to replace an installed test app and remove
+their own debug app on completion. Neither changes display settings.
+
+```sh
+python3 -B tests/test_packages.py --android --device SERIAL
+scripts/local-packages.py python3 -B tests/test_daypack_android.py --device SERIAL
+```
+
+The first test moves both Git repositories out of reach after the desktop
+run. It checks the release APK and runs the debug build from the locked
+cache, verifying the greeting and exit status. The second reads Daypack's
+five portrait rows from the screen and compares them with the saved list.
+It checks tapping, dragging between rows, Home and return, a forced stop,
+relaunch and Back. Dismiss Android's first full-screen hint if it appears.
+The launcher uses [local checkouts](docs/packages.md#local-development).
+Omit it to fetch the locked packages from GitHub.
+
+## Other Android checks
 
 `tests/test_device.py --device SERIAL` builds, installs and runs the console examples
 on a device or emulator and compares their output with the desktop build.

@@ -6,7 +6,7 @@ A platform is listed as working only where it was run, with what was run.
 | --- | --- | --- |
 | Linux x86_64 | Console, interface and database programs run natively; checks below pass | Ubuntu, 2026-12-20 |
 | Windows x86_64 | Same checks and results, **under Wine** | Cross-compiled on Linux, 2026-12-20. Not yet run on Windows |
-| Android x86_64 | Console examples equal desktop output; interface checks below pass | Android 16 emulator, 2026-12-20 |
+| Android x86_64 | Console, interface, locked packages and Daypack | Android 16 emulator, 2026-12-20 and 2026-12-21 |
 | Android arm64-v8a | Same results on a physical phone | Samsung phone with Android 17, 2026-12-20. Also the Android 16 emulator's ARM translation |
 | iOS | Not supported | The compiler emits arm64 device and simulator objects; nothing has been linked or run |
 | macOS | On hold | The NIL Framework supports it as a development host |
@@ -39,6 +39,39 @@ The framework's interface tests also pass on a real KDE Plasma Wayland desktop,
 where GTK draws natively instead of through X11. The notes and gallery examples
 were also driven with real key presses and clicks on both. Screen readers,
 high-density screens and Windows on ARM have not been tested.
+
+## Application canvas
+
+[Daypack](packages.md#run-daypack) draws Displacer controls on the same
+canvas as games. Its `wait-frame` loop wakes on input and repaint requests.
+On Android, a changed surface wakes the renderer even if no touch arrives.
+The adapter requests one automatic retry after losing its EGL context.
+Further failures wait for input or another surface change.
+
+The Daypack regression exercised loose NIL, a bundled executable, native
+Linux and Windows under Wine with software rendering. It verified keyboard
+and pointer input, capture cancellation, saved selections and restart.
+It switches from 440 × 568 to 760 × 420 and back to a 320 × 480 layout.
+An additional Linux run at 150% scaling checked logical hit testing before
+and after a resize. The framework tests also change density while running.
+The [Win32 test](../tests/test_wait_frame_windows.py) checks that an idle
+window produces no frames and covers repaint, a resize during a press,
+minimize, restore and close under Wine.
+
+Both Android architectures built and passed APK inspection. On 2026-12-21,
+the [Android regression](../tests/test_daypack_android.py) ran on an Android
+16 x86_64 emulator with software rendering. It compared the visible rows
+with the saved list after taps, a drag between rows, Home and return, a
+forced stop and relaunch. Back closed the app. A separate check changed
+density from 420 to 320 dpi and back while Daypack was running. The layout
+changed and touches still reached the correct rows. The screen timed out
+while idle and input worked after wake in the same process.
+
+The [package test](../tests/test_packages.py) also ran a Matrix consumer
+with a transitive Ny dependency on that emulator. It produced the expected
+greeting and exited successfully with both Git repositories unavailable.
+Physical Android hardware and actual EGL context loss remain unverified
+for the responsive canvas.
 
 ## Games
 
@@ -79,18 +112,18 @@ full test suite.
 ## Known gaps
 
 - No sensors or permissions.
-- Games have no gamepads, 3D, custom shaders or streamed music, and cannot show
-  controls or an on-screen keyboard. Canvases are scaled to fit, with black
-  margins; they cannot extend into them.
+- Games have no gamepads, 3D, custom shaders or streamed music. The canvas
+  supports drawn controls but lacks native widgets and an on-screen keyboard.
+  Fixed game canvases scale to fit. Responsive canvases use the full
+  available drawing area.
 - Interface controls are those of `nil.std.ui`: labels, buttons, single-line
   and password entries, text areas, checkboxes, radio buttons, drop-downs,
   lists, sliders, progress bars, separators, images, rows, columns, grids and
   scroll areas, with menus, message and file dialogs, and the clipboard. No
   tabs, tables, nested menus, date pickers, horizontal scrolling or drawing.
-- Everything from text areas on, and games, are in the framework's master but
-  not yet in a release, so `framework-revision.txt` pins a master commit.
-- Programs poll for events, and keep polling in the background until Android
-  suspends them.
+- `framework-revision.txt` pins a development commit for the canvas API.
+- Programs using `nil.std.ui` poll for events and keep polling in the
+  background until Android suspends them.
 - NIL 1.0.0 supports sockets and secure random bytes only in its virtual
   machine, so native Android applications do not have them yet.
 - A program runs once per process. Android may end a process in the background.
