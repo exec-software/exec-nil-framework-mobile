@@ -9,6 +9,8 @@ Use `nil.std.ui` for platform controls, menus, and dialogs. Use `nil.std.game`
 for a custom canvas with drawing, sound, and pointer input. Console programs
 can also display their output on Android.
 
+[Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
+
 ## Build and run
 
 Start on Linux with Git, Bash, Python 3, and the
@@ -132,4 +134,4 @@ Original project materials use the [MIT license](LICENSE). Packages include
 `THIRD-PARTY-NOTICES.txt` for bundled components. The Android SDK, NDK, and
 LLVM retain their own licenses.
 
-[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Security](SECURITY.md) · [Support Execute Software](https://ko-fi.com/execsoftware)
+[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Contributors](contributors.md) · [Security](SECURITY.md)
