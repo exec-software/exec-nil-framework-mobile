@@ -18,7 +18,7 @@ python3 -B scripts/audit-paths.py --root .
 
 `tests/test_desktop.py` checks the Linux and Windows builds, the latter under
 Wine. `--target` and `--part` select some of it.
-With the [pinned SDK](README.md#source-packages), run
+With the [pinned SDK](readme.md#source-packages), run
 `python3 -B tests/test_packages.py` to check a Matrix program that imports
 a Matrix package and its Ny dependency. The test uses temporary local Git
 repositories and a private cache. Add `--windows` to run the same program

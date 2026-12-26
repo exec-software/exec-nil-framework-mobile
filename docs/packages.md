@@ -88,7 +88,7 @@ Only a release from that pointer inside the same row toggles the checkbox.
 Dragging to another row, losing focus or changing layout during the gesture
 cancels the activation. The next tap starts a new gesture.
 
-With the [SDK and target tools](../README.md#build-and-run) installed, run
+With the [SDK and target tools](../readme.md#build-and-run) installed, run
 these commands from the mobile repository.
 
 ```sh
